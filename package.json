@@ -1,0 +1,17 @@
+{
+  "name": "tomato-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Food delivery dispatch and live tracking platform",
+  "workspaces": ["apps/api", "apps/web"],
+  "scripts": {
+    "dev:api": "npm run start:dev --workspace @tomato-live/api",
+    "dev:web": "npm run dev --workspace @tomato-live/web",
+    "build": "npm run build --workspace @tomato-live/api && npm run build --workspace @tomato-live/web",
+    "test": "npm run test --workspace @tomato-live/api",
+    "lint": "npm run lint --workspace @tomato-live/api && npm run lint --workspace @tomato-live/web",
+    "db:generate": "npm run prisma:generate --workspace @tomato-live/api",
+    "db:migrate": "npm run prisma:migrate --workspace @tomato-live/api"
+  },
+  "engines": { "node": ">=20.0.0" }
+}
