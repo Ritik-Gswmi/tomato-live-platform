@@ -19,7 +19,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, data ownership, an
 3. Run `npm install` and `npm run db:generate`.
 4. Start the API and web app in separate terminals with `npm run dev:api` and `npm run dev:web`.
 
-The API health endpoint is `http://localhost:3000/api/v1/health`; the web app is `http://localhost:5173`.
+The API health endpoint is `http://localhost:3000/api/health`, Swagger is at `http://localhost:3000/docs`, and the web app is `http://localhost:5173`.
 
 ## Workspace commands
 

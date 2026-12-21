@@ -6,13 +6,13 @@ import { AppModule } from './app.module';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
-  app.setGlobalPrefix('api/v1');
+  app.setGlobalPrefix('api');
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Tomato Live API')
     .setDescription('Food delivery dispatch and live tracking platform API')
     .setVersion('0.1.0')
     .build();
-  SwaggerModule.setup('api/docs', app, SwaggerModule.createDocument(app, swaggerConfig));
+  SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, swaggerConfig));
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
