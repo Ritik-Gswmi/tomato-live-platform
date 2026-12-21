@@ -1,4 +1,4 @@
-# Tomato Live
+# Tomato Live Platform
 
 Tomato Live is a food delivery backend and customer web app designed for a single city handling up to 50,000 orders per day.
 
