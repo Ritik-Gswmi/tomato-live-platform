@@ -1,57 +1,98 @@
-# Tomato Live Platform
+# Tomato Live
 
-Tomato Live is a food delivery backend and customer web app designed for a single city handling up to 50,000 orders per day.
+Tomato Live is a food delivery order, dispatch, payment webhook, and live tracking platform. The repository is an npm workspace monorepo with a NestJS API and a React/Vite customer web app. This is an engineering audit snapshot; statuses below describe the code and checks currently present, not a production deployment certification.
 
 ## Architecture
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, data ownership, and the staged implementation plan.
-
-## Prerequisites
-
-- Node.js 20+
-- npm 10+
-- Docker Desktop with Compose
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the service diagram, schema, dispatch and concurrency design, Redis GEO behavior, payments, tracking, trade-offs, and a deployment checklist for Vercel, Render, Neon, and Redis Cloud.
 
 ## Local setup
 
-1. Copy `apps/api/.env.example` to `apps/api/.env`.
-2. Start local services with `docker compose up -d`.
-3. Run `npm install` and `npm run db:generate`.
-4. Start the API and web app in separate terminals with `npm run dev:api` and `npm run dev:web`.
+Prerequisites: Node.js 20+, npm, and Docker Compose. From the repository root:
 
-The API health endpoint is `http://localhost:3000/api/health`, Swagger is at `http://localhost:3000/docs`, and the web app is `http://localhost:5173`.
+```sh
+npm install
+cp apps/api/.env.example apps/api/.env
+docker compose up -d
+npm run db:generate
+npm run db:migrate
+npm run db:seed --workspace @tomato-live/api
+npm run dev:api
+```
 
-## Authentication
+In another terminal run `npm run dev:web`. The API listens on port 3000, the Vite app on 5173, health is `GET http://localhost:3000/api/health`, and Swagger UI is `/docs` on the API origin. Vite proxies `/api` to localhost:3000 by default. Docker, database, and Redis were not available during this audit, so the commands above have not been exercised against live local services here.
 
-The API exposes `POST /api/auth/register` for customer registration, `POST /api/auth/login` for login, and `GET /api/auth/me` for the authenticated account. Send access tokens as `Authorization: Bearer <token>`. Registration always creates a `CUSTOMER`; `RESTAURANT`, `RIDER`, and `ADMIN` accounts must be provisioned through a trusted administrative workflow.
+## Environment variables
 
-Set `JWT_SECRET` to a unique random value of at least 32 characters before deployment. The access token lifetime is controlled by `JWT_EXPIRES_IN` (defaults to `15m`). Swagger documents the auth endpoints at `/docs`.
+API variables are in `apps/api/.env.example`:
 
-The web app provides `/login` and `/register`; successful customer authentication opens the protected dashboard at `/`. It loads the signed-in profile from `GET /api/auth/me` and revalidates the session after refresh. The access token stays in tab-scoped `sessionStorage` and is cleared by sign out. During local development, Vite proxies `/api` to the API at `http://localhost:3000`; set `VITE_API_BASE_URL` when the API is hosted elsewhere.
+| Variable | Purpose |
+| --- | --- |
+| `NODE_ENV`, `PORT` | Runtime mode and HTTP port. |
+| `DATABASE_URL` | PostgreSQL connection string used by Prisma. Use the Neon pooled URL at runtime. |
+| `DIRECT_URL` | Direct PostgreSQL connection for Prisma migration operations. |
+| `REDIS_URL` | Redis URL used by rider presence/GEO and BullMQ. Supports `redis://` and `rediss://`. |
+| `RIDER_SEARCH_RADIUS_KM` | Default nearby rider search radius (5 km). |
+| `JWT_SECRET` | Required, at least 32 characters; use a unique generated value in production. |
+| `JWT_EXPIRES_IN` | JWT lifetime (default `15m`). |
+| `EVAL_ENDPOINTS_ENABLED` | Enables `/api/eval/actors` only when set to `true`. Default false. |
+| `EVAL_ENDPOINTS_PRODUCTION_ACK` | Must be `true` to enable eval route in production. |
+| `PAYMENT_WEBHOOK_SECRET` | HMAC signing secret. Configure a private production value. |
+| `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` | Accepted webhook timestamp skew (default 300 seconds). |
+| `SUPPORT_LLM_BASE_URL`, `SUPPORT_LLM_MODEL`, `SUPPORT_LLM_API_KEY`, `SUPPORT_LLM_TIMEOUT_MS` | Optional OpenAI-compatible support model configuration. Without key/model, support uses deterministic database-derived answers. |
 
-## Workspace commands
+Web variable: `VITE_API_BASE_URL` (default `/api`) controls the API base URL at build time. Do not put server secrets in Vite variables. The checked-in local `.env` was not printed or included in this report.
 
-- `npm run build` builds both applications.
-- `npm test` runs API unit and HTTP integration tests.
-- `npm run lint` checks both applications.
-- `npm run db:migrate` creates/applies a local Prisma migration.
+## API documentation and endpoint contracts
 
-## Orders
+Swagger is generated from Nest controllers at `GET /docs`; there is no separately checked-in OpenAPI contract. All paths below include the global `/api` prefix. Authenticated routes use `Authorization: Bearer <token>`.
 
-`POST /api/orders` requires a customer bearer token and an `Idempotency-Key` header (up to 255 characters). The body contains `restaurantId` and a non-empty `items` array. Each item contains `itemName`, `quantity` (1–100), and `unitPricePaise`; the server calculates `totalPaise` and always creates the order as `PLACED`. Reuse of a key by the same customer returns the original order, including when concurrent requests race. Prices are accepted as integer paise because this foundation has no restaurant menu/catalog model yet.
+| Method and path | Contract / access |
+| --- | --- |
+| `POST /api/auth/register` | Customer registration body: name, email, password, optional phone. Returns access token and user. |
+| `POST /api/auth/login` | Email/password; returns access token, token type, expiry, user. |
+| `GET /api/auth/me` | Authenticated profile. |
+| `POST /api/orders` | Customer; requires `Idempotency-Key` (1–255 chars), body `restaurantId`, non-empty `items[]` (`itemName`, `quantity`, `unitPricePaise`). Server computes total in paise and starts at `PLACED`. |
+| `GET /api/orders/:id` | Owning customer order. UUID path parameter. |
+| `GET /api/orders/:id/track` | Owning customer tracking snapshot: orderId, status, riderId, fresh location, etaMinutes, restaurant. |
+| `POST /api/orders/:id/status` | Restaurant/rider role and ownership/assignment checks; body `{ "status": "ACCEPTED|READY|PICKED_UP|DELIVERED" }` subject to state machine. |
+| `GET /api/riders/:id/offers` | Owning rider; returns `{ offers: [{ offer_id, order_id }] }`. |
+| `POST /api/riders/:id/offers/:offerId/accept` | Owning rider accepts a still-live offer. |
+| `POST /api/riders/:id/location` | Owning rider; body latitude/longitude; refreshes 60-second presence. |
+| `GET /api/riders/nearby?latitude=…&longitude=…&radiusKm=…&requiredCapacity=…` | JWT-authenticated route (the riders controller guard applies) returning fresh available riders meeting capacity. It does not enforce a specific role. |
+| `POST /api/payments/webhook` | Raw JSON body and `X-Signature: t=<unix-seconds>,v1=<64-hex-hmac>`; HMAC-SHA256 over `<timestamp>.` plus exact raw body. Event body `{ id, type: "payment.succeeded", data: { order_id, amount } }`, amount in paise. |
+| `POST /api/support/ask` | Authenticated owning customer; body `{ orderId, question }`. Returns factual order/tracking fields, delay category, answer, and `llmUsed`. |
+| `GET /api/health` | Process liveness only; does not check database or Redis readiness. |
+| `POST /api/eval/actors` | Disabled unless evaluation flag is enabled. Body `{ riders, restaurants, customers, near: { lat, lng }, rider_capacity }`; counts 1–100, capacity 1–20. Returns arrays of actors; rider entries are `{ id, token, capacity }`, restaurant/customer entries `{ id, token }`. HTTP 201. |
 
-`POST /api/orders/:id/status` accepts `{ "status": "..." }`. Restaurant users may move their own restaurant’s orders from `PLACED` to `ACCEPTED` and `ACCEPTED` to `READY`. Only an actively assigned rider may move an order from `READY` to `PICKED_UP` and `PICKED_UP` to `DELIVERED`. A `READY` transition enqueues an idempotent BullMQ dispatch job on Redis (`REDIS_URL`, default `redis://localhost:6379`). Dispatch is handled by a queue worker, not by the controller.
+The WebSocket namespace is `/tracking` on the API origin. Authenticate in Socket.IO handshake `auth: { token }` or bearer header. `tracking:subscribe` body `{ orderId }` is customer-owner checked and acknowledges the current snapshot; `tracking:unsubscribe` body `{ orderId }` leaves the room. Events: `tracking:location` and `order:status`. Clients must resubscribe after reconnect.
 
-Cancellation rule: customers may cancel only while an order is `PLACED`; restaurants may cancel while it is `PLACED` or `ACCEPTED`. No cancellation is allowed after the restaurant marks an order `READY`, and riders cannot cancel orders. Cancellation is not currently exposed by the status endpoint because its required transition payload only advances through the delivery lifecycle; a dedicated cancellation endpoint can be added when order cancellation is surfaced to clients.
+## Tests and build
 
-## Live order tracking
+```sh
+npm test
+npm run build
+npm run lint
+```
 
-`GET /api/orders/:id` returns an order only to its owning customer. `GET /api/orders/:id/track` returns the current status, assigned rider ID, most recent fresh rider coordinates, and ETA when available. Both endpoints require `Authorization: Bearer <access-token>`.
+Audit run on 2026-12-23: tests passed (14 suites, 36 tests); production build passed for API and web; lint failed with 63 ESLint errors. The linter findings include unused variables, `any` usage, and `Buffer` not declared in the lint environment. Docker Compose could not connect to a Docker daemon. No live integration against PostgreSQL/Redis, migration application, HTTP server, or queue worker was verified.
 
-Connect a Socket.IO client to `/tracking` on the API origin and provide the same access token in `auth: { token }` (or as an `Authorization: Bearer <token>` handshake header). Tokens are verified with the API JWT issuer and audience settings; missing or invalid tokens receive `tracking:error` with `UNAUTHORIZED` and are disconnected.
+## Test login credentials
 
-Send `tracking:subscribe` with `{ "orderId": "<uuid>" }`. The server verifies that the token belongs to the order's customer before joining the private `order:<uuid>` room. The acknowledgement is `{ ok: true, orderId, status, riderId, location, etaMinutes }`. Failed ownership checks return `{ ok: false, error: "FORBIDDEN" }`; missing orders return `ORDER_NOT_FOUND`. `tracking:unsubscribe` with the order ID leaves that room. Clients should reauthenticate and resubscribe after reconnect; room membership is per connection and is not restored automatically.
+No usable test login credentials are currently provided. `prisma/seed.ts` creates `customer@tomato.local`, `restaurant@tomato.local`, and `rider@tomato.local` with placeholder values in the password-hash field, not bcrypt hashes, so those accounts cannot authenticate. Registration creates only CUSTOMER accounts. Provision staff accounts via a trusted admin process and set real bcrypt hashes; do not use placeholder credentials in deployment.
 
-Room events are `tracking:location` (`orderId`, `riderId`, `latitude`, `longitude`, `etaMinutes`, `updatedAt`) and `order:status` (`orderId`, `status`, `updatedAt`). Only active assignments receive rider location broadcasts. Rider writes still use authenticated `POST /api/riders/:id/location`; the rider must own that rider profile.
+## Requirement status
 
-ETA is recalculated on every accepted rider location update using Haversine straight-line distance to the restaurant coordinates, a fixed 25 km/h travel speed, and a 5 minute handling buffer, rounded up and bounded to at least one minute. The current schema has no customer delivery coordinates, so this is a provisional distance estimate rather than a route-aware customer doorstep ETA. The REST snapshot provides `null` ETA unless the order is `PICKED_UP` and a fresh rider location exists.
+| Requirement | Status | Evidence / limitation |
+| --- | --- | --- |
+| M1 Authentication and roles | Partially complete | JWT auth, bcrypt registration/login, role/ownership checks exist. No admin provisioning workflow; seeded accounts are unusable. |
+| M2 Order state machine and idempotency | Partially complete | Conditional status updates and customer/key uniqueness exist. No cancellation route; same idempotency key with a different request body silently returns the first order. |
+| M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
+| M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, capacity conditional update, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Live worker not verified. |
+| M5 Realtime tracking and ETA | Partially complete | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, Haversine ETA. ETA targets restaurant coordinates, not customer address, and uses fixed speed/buffer. |
+| M6 Payment webhook verification and idempotency | Partially complete | Raw body HMAC with timestamp tolerance, timing-safe compare, duplicate event uniqueness. This is a generic test provider contract; secret has a code fallback, and live provider integration is absent. |
+| M7 AI support with DB-grounded tool calling | Partially complete | Owner-scoped DB snapshot and allowlisted tool-call loop; deterministic fallback. Model output is not used as the returned answer, and model tool loop behavior is lightly tested. |
+
+## AI usage log
+
+The application optionally calls an OpenAI-compatible chat completions endpoint from `apps/api/src/support/llm-provider.ts`. It supplies four read-only tools for order details, rider location, ETA, and delay classification. The API checks order ownership before the call and validates tool order IDs. The final response is composed from application database/tracking facts; the model’s natural-language response is not surfaced. If no model key/model is configured or the call fails, deterministic output is returned. No provider call was made during this audit.
