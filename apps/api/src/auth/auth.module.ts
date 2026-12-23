@@ -14,6 +14,6 @@ import { OwnershipGuard } from './guards/ownership.guard';
     verifyOptions: { issuer: 'tomato-live-api', audience: 'tomato-live-client' },
   }), inject: [ConfigService] })],
   controllers: [AuthController], providers: [AuthService, JwtAuthGuard, RolesGuard, OwnershipGuard],
-  exports: [AuthService, JwtAuthGuard, RolesGuard, OwnershipGuard],
+  exports: [JwtModule, AuthService, JwtAuthGuard, RolesGuard, OwnershipGuard],
 })
 export class AuthModule {}
