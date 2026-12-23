@@ -3,10 +3,29 @@ import { RiderAvailability, UserRole } from '@prisma/client';
 import { AuthUser } from '../auth/auth-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiderLocationStore } from './rider-location.store';
+import { DispatchService } from '../orders/dispatch.service';
 
 @Injectable()
 export class RidersService {
-  constructor(private readonly prisma: PrismaService, private readonly locations: RiderLocationStore) {}
+  constructor(private readonly prisma: PrismaService, private readonly locations: RiderLocationStore, private readonly dispatch: DispatchService) {}
+
+  async listOffers(user: AuthUser, riderId: string) {
+    const rider = await this.ownedRider(user, riderId);
+    return this.dispatch.listOffers(rider.id);
+  }
+
+  async acceptOffer(user: AuthUser, riderId: string, offerId: string) {
+    const rider = await this.ownedRider(user, riderId);
+    return this.dispatch.accept(rider.id, offerId);
+  }
+
+  private async ownedRider(user: AuthUser, riderId: string) {
+    if (user.role !== UserRole.RIDER) throw new ForbiddenException('Only riders can access rider offers');
+    const rider = await this.prisma.rider.findUnique({ where: { id: riderId }, select: { id: true, userId: true } });
+    if (!rider) throw new NotFoundException('Rider not found');
+    if (rider.userId !== user.sub) throw new ForbiddenException('Riders can only access their own offers');
+    return rider;
+  }
 
   async updateLocation(user: AuthUser, riderId: string, latitude: number, longitude: number) {
     if (user.role !== UserRole.RIDER) throw new ForbiddenException('Only riders can update rider locations');

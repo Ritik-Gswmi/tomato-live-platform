@@ -10,6 +10,12 @@ import { RidersService } from './riders.service';
 export class RidersController {
   constructor(private readonly riders: RidersService) {}
 
+  @Get(':id/offers')
+  offers(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.riders.listOffers(user, id); }
+
+  @Post(':id/offers/:offerId/accept')
+  acceptOffer(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Param('offerId', ParseUUIDPipe) offerId: string) { return this.riders.acceptOffer(user, id, offerId); }
+
   @Post(':id/location') @ApiOperation({ summary: 'Record rider coordinates and refresh the 60 second presence window' })
   updateLocation(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RiderLocationDto) { return this.riders.updateLocation(user, id, dto.latitude, dto.longitude); }
 
