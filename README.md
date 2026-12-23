@@ -36,4 +36,10 @@ The web app provides `/login` and `/register`; successful customer authenticatio
 - `npm run lint` checks both applications.
 - `npm run db:migrate` creates/applies a local Prisma migration.
 
-Dispatch, payment, and tracking business behavior is intentionally not included in this foundation stage.
+## Orders
+
+`POST /api/orders` requires a customer bearer token and an `Idempotency-Key` header (up to 255 characters). The body contains `restaurantId` and a non-empty `items` array. Each item contains `itemName`, `quantity` (1–100), and `unitPricePaise`; the server calculates `totalPaise` and always creates the order as `PLACED`. Reuse of a key by the same customer returns the original order, including when concurrent requests race. Prices are accepted as integer paise because this foundation has no restaurant menu/catalog model yet.
+
+`POST /api/orders/:id/status` accepts `{ "status": "..." }`. Restaurant users may move their own restaurant’s orders from `PLACED` to `ACCEPTED` and `ACCEPTED` to `READY`. Only an actively assigned rider may move an order from `READY` to `PICKED_UP` and `PICKED_UP` to `DELIVERED`. A `READY` transition enqueues an idempotent BullMQ dispatch job on Redis (`REDIS_URL`, default `redis://localhost:6379`). Dispatch is handled by a queue worker, not by the controller.
+
+Cancellation rule: customers may cancel only while an order is `PLACED`; restaurants may cancel while it is `PLACED` or `ACCEPTED`. No cancellation is allowed after the restaurant marks an order `READY`, and riders cannot cancel orders. Cancellation is not currently exposed by the status endpoint because its required transition payload only advances through the delivery lifecycle; a dedicated cancellation endpoint can be added when order cancellation is surfaced to clients.

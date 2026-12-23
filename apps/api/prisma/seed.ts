@@ -58,6 +58,7 @@ async function main() {
     update: {},
     create: {
       id: 'a1000000-0000-4000-8000-000000000001',
+      idempotencyKey: 'seed-order-1',
       customerId: customerUser.customer.id,
       restaurantId: restaurantUser.restaurant.id,
       totalPaise: 45000,

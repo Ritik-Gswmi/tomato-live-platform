@@ -121,6 +121,7 @@ model Order {
   restaurantId String      @map("restaurant_id") @db.Uuid
   status       OrderStatus @default(PLACED)
   totalPaise   Int         @map("total_paise")
+  idempotencyKey String    @map("idempotency_key") @db.VarChar(255)
   createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -134,6 +135,7 @@ model Order {
   @@index([status, createdAt])
   @@index([customerId, createdAt])
   @@index([restaurantId, status, createdAt])
+  @@unique([customerId, idempotencyKey])
   @@map("orders")
 }
 
