@@ -62,7 +62,10 @@ describe('PaymentsService webhook', () => {
 
   it('rejects forged signatures', async () => {
     const req = signed();
-    await expect(service.handleWebhook(req.signature.replace(/v1=./, 'v1=0'), req.body)).rejects.toBeInstanceOf(UnauthorizedException);
+    const digest = req.signature.slice(req.signature.indexOf('v1=') + 3);
+    const forgedDigest = `${digest[0] === '0' ? '1' : '0'}${digest.slice(1)}`;
+    const forgedSignature = `${req.signature.slice(0, req.signature.indexOf('v1=') + 3)}${forgedDigest}`;
+    await expect(service.handleWebhook(forgedSignature, req.body)).rejects.toBeInstanceOf(UnauthorizedException);
     expect(paymentStatus).toBe(PaymentStatus.PENDING);
     expect(orderStatus).toBe(OrderStatus.PLACED);
     expect(prisma.payment.updateMany).not.toHaveBeenCalled();

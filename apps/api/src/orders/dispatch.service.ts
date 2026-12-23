@@ -21,19 +21,21 @@ export class DispatchService implements OnModuleInit {
     const nearby = await this.locations.nearby(order.restaurant.latitude, order.restaurant.longitude, Number(process.env.RIDER_SEARCH_RADIUS_KM ?? 5));
     const riders = await this.prisma.rider.findMany({ where: { id: { in: nearby.map((rider) => rider.id) }, availability: RiderAvailability.AVAILABLE }, select: { id: true, carryingCapacity: true, activeAssignmentCount: true } });
     const eligible = nearby.map((location) => riders.find((rider) => rider.id === location.id)).find((rider) => rider && !excluded.has(rider.id) && rider.activeAssignmentCount < rider.carryingCapacity);
-    if (!eligible) return;
     const offer = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
       const assigned = await tx.riderAssignment.findFirst({ where: { orderId, isActive: true } });
       if (assigned) return null;
       const activeOffer = await tx.riderOffer.findFirst({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { gt: new Date() } } });
-      if (activeOffer) return null;
+      // A retry after a worker crash may find the offer committed but its
+      // delayed retry not enqueued. Re-enqueueing is safe and closes that gap.
+      if (activeOffer) return activeOffer;
       await tx.riderOffer.updateMany({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { lte: new Date() } }, data: { status: RiderOfferStatus.EXPIRED } });
+      if (!eligible) return null;
       const rider = await tx.rider.findUnique({ where: { id: eligible.id } });
       if (!rider || rider.availability !== RiderAvailability.AVAILABLE || rider.activeAssignmentCount >= rider.carryingCapacity) return null;
       return tx.riderOffer.create({ data: { orderId, riderId: eligible.id, expiresAt: new Date(Date.now() + OFFER_MS) } });
     });
-    if (offer) await this.queue.enqueue(orderId, OFFER_MS);
+    if (offer) await this.queue.enqueue(orderId, Math.max(0, offer.expiresAt.getTime() - Date.now()));
   }
 
   async listOffers(riderId: string) {
@@ -60,9 +62,8 @@ export class DispatchService implements OnModuleInit {
         }
         const assigned = await tx.riderAssignment.findFirst({ where: { orderId: offer.orderId, isActive: true } });
         if (assigned) throw new ConflictException('Order has already been assigned');
-        const rider = await tx.rider.findUniqueOrThrow({ where: { id: riderId }, select: { carryingCapacity: true } });
-        const claim = await tx.rider.updateMany({ where: { id: riderId, availability: RiderAvailability.AVAILABLE, activeAssignmentCount: { lt: rider.carryingCapacity } }, data: { activeAssignmentCount: { increment: 1 } } });
-        if (claim.count !== 1) throw new ConflictException('Rider has no available capacity');
+        const rider = await tx.rider.findUniqueOrThrow({ where: { id: riderId }, select: { carryingCapacity: true, activeAssignmentCount: true, availability: true } });
+        if (rider.availability !== RiderAvailability.AVAILABLE || rider.activeAssignmentCount >= rider.carryingCapacity) throw new ConflictException('Rider has no available capacity');
         const orderClaim = await tx.order.updateMany({ where: { id: offer.orderId, status: OrderStatus.READY }, data: { status: OrderStatus.READY } });
         if (orderClaim.count !== 1) throw new ConflictException('Order is no longer ready for dispatch');
         await tx.riderAssignment.create({ data: { orderId: offer.orderId, riderId } });
