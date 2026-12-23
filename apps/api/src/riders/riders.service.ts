@@ -4,10 +4,12 @@ import { AuthUser } from '../auth/auth-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiderLocationStore } from './rider-location.store';
 import { DispatchService } from '../orders/dispatch.service';
+import { TrackingGateway } from '../orders/tracking.gateway';
+import { TrackingService } from '../orders/tracking.service';
 
 @Injectable()
 export class RidersService {
-  constructor(private readonly prisma: PrismaService, private readonly locations: RiderLocationStore, private readonly dispatch: DispatchService) {}
+  constructor(private readonly prisma: PrismaService, private readonly locations: RiderLocationStore, private readonly dispatch: DispatchService, private readonly tracking: TrackingService, private readonly gateway: TrackingGateway) {}
 
   async listOffers(user: AuthUser, riderId: string) {
     const rider = await this.ownedRider(user, riderId);
@@ -34,6 +36,7 @@ export class RidersService {
     if (rider.userId !== user.sub) throw new ForbiddenException('Riders can only update their own location');
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new BadRequestException('Invalid coordinates');
     await this.locations.update(riderId, latitude, longitude);
+    await this.tracking.riderLocationUpdated(riderId, latitude, longitude, (orderId, event, payload) => this.gateway.emitOrderEvent(orderId, event, payload));
     return { riderId, latitude, longitude, lastSeen: new Date().toISOString() };
   }
 

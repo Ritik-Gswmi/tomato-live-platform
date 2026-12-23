@@ -1,4 +1,4 @@
-import { Body, Controller, Headers, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -9,6 +9,8 @@ import { OrdersService } from './orders.service';
 @ApiTags('Orders') @ApiBearerAuth() @UseGuards(JwtAuthGuard) @Controller('orders')
 export class OrdersController {
   constructor(private readonly orders: OrdersService) {}
+  @Get(':id') get(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.orders.get(user, id); }
+  @Get(':id/track') track(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.orders.getTrackingSnapshot(user, id); }
   @Post() @ApiHeader({ name: 'Idempotency-Key', required: true }) @ApiOperation({ summary: 'Create an order (prices are supplied as integer paise and total is calculated server side)' })
   create(@CurrentUser() user: AuthUser, @Headers('idempotency-key') key: string | undefined, @Body() dto: CreateOrderDto) { return this.orders.create(user, key, dto); }
   @Post(':id/status') @ApiOperation({ summary: 'Advance order status through an authorized restaurant or rider action' })

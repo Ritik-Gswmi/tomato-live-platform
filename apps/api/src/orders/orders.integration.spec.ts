@@ -8,6 +8,8 @@ import { DispatchQueueService } from './dispatch-queue.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { HttpExceptionFilter } from '../common/http-exception.filter';
+import { TrackingService } from './tracking.service';
+import { TrackingGateway } from './tracking.gateway';
 
 describe('Orders HTTP integration', () => {
   let app: INestApplication;
@@ -37,6 +39,8 @@ describe('Orders HTTP integration', () => {
       controllers: [OrdersController], providers: [OrdersService, JwtAuthGuard,
         { provide: PrismaService, useValue: prisma },
         { provide: DispatchQueueService, useValue: { enqueue: jest.fn(async (id: string) => { enqueued.push(id); }) } },
+        { provide: TrackingService, useValue: { ownedOrder: jest.fn(), snapshot: jest.fn() } },
+        { provide: TrackingGateway, useValue: { emitOrderEvent: jest.fn() } },
       ],
     }).compile();
     jwt = module.get(JwtService);

@@ -21,6 +21,16 @@ export class RiderLocationStore {
     } catch (error) { this.logger.warn(`Could not save rider location: ${String(error)}`); throw new ServiceUnavailableException('Location service is temporarily unavailable'); }
   }
 
+  async get(riderId: string): Promise<{ latitude: number; longitude: number } | null> {
+    try {
+      const seen = await this.redis.get(`${LAST_SEEN_PREFIX}${riderId}`);
+      if (!seen) return null;
+      const rows = await this.redis.call('GEOPOS', RIDER_GEO_KEY, riderId) as Array<[string, string] | null>;
+      const coordinates = rows?.[0];
+      return coordinates ? { longitude: Number(coordinates[0]), latitude: Number(coordinates[1]) } : null;
+    } catch (error) { this.logger.warn(`Could not read rider location: ${String(error)}`); throw new ServiceUnavailableException('Location service is temporarily unavailable'); }
+  }
+
   async nearby(latitude: number, longitude: number, radiusKm: number): Promise<Array<{ id: string; distanceKm: number }>> {
     try {
       const rows = await this.redis.call('GEOSEARCH', RIDER_GEO_KEY, 'FROMLONLAT', longitude, latitude, 'BYRADIUS', radiusKm, 'km', 'WITHDIST') as string[][];

@@ -4,10 +4,22 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../auth/auth-user.interface';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { DispatchQueueService } from './dispatch-queue.service';
+import { TrackingGateway } from './tracking.gateway';
+import { TrackingService } from './tracking.service';
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService, private readonly dispatch: DispatchQueueService) {}
+  constructor(private readonly prisma: PrismaService, private readonly dispatch: DispatchQueueService, private readonly tracking: TrackingService, private readonly gateway: TrackingGateway) {}
+
+  async get(user: AuthUser, orderId: string) {
+    const order = await this.tracking.ownedOrder(user, orderId);
+    const { customer: _customer, assignments: _assignments, ...result } = order;
+    void _customer;
+    void _assignments;
+    return result;
+  }
+
+  getTrackingSnapshot(user: AuthUser, orderId: string) { return this.tracking.snapshot(user, orderId); }
 
   async create(user: AuthUser, key: string | undefined, dto: CreateOrderDto) {
     if (user.role !== UserRole.CUSTOMER) throw new ForbiddenException('Only customers can create orders');
@@ -58,6 +70,7 @@ export class OrdersService {
       return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
     });
     if (target === OrderStatus.READY) await this.dispatch.enqueue(orderId);
+    this.gateway.emitOrderEvent(orderId, 'order:status', { orderId, status: target, updatedAt: updated.updatedAt });
     return updated;
   }
 }
