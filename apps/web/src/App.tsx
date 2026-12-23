@@ -28,7 +28,14 @@ function Field({ id, label, type = 'text', value, onChange, placeholder, autoCom
 
 function PasswordField(props: Omit<Parameters<typeof Field>[0], 'type'>) {
   const [visible, setVisible] = useState(false);
-  return <div className="password-wrap"><Field {...props} type={visible ? 'text' : 'password'} /><button type="button" className="password-toggle" onClick={() => setVisible((current) => !current)} aria-label={visible ? 'Hide password' : 'Show password'}>{visible ? 'Hide' : 'Show'}</button></div>;
+  return <div className="password-field">
+    <label className="field-label" htmlFor={props.id}>{props.label}</label>
+    <div className="password-control">
+      <input id={props.id} name={props.id} type={visible ? 'text' : 'password'} value={props.value} onChange={(event) => props.onChange(event.target.value)} placeholder={props.placeholder} autoComplete={props.autoComplete} maxLength={props.maxLength} minLength={props.minLength} required={props.required ?? true} aria-describedby={props.hint ? `${props.id}-hint` : undefined} />
+      <button type="button" className="password-toggle" onClick={() => setVisible((current) => !current)} aria-label={visible ? 'Hide password' : 'Show password'} aria-pressed={visible}>{visible ? 'Hide' : 'Show'}</button>
+    </div>
+    {props.hint && <span className="field-hint" id={`${props.id}-hint`}>{props.hint}</span>}
+  </div>;
 }
 
 function LoginPage({ navigate }: { navigate: (path: string, replace?: boolean) => void }) {
