@@ -29,8 +29,10 @@ export class TrackingService {
     const riderId = order.assignments[0]?.riderId ?? null;
     const location = riderId ? await this.locations.get(riderId) : null;
     const etaMinutes = location && order.status === OrderStatus.PICKED_UP ? estimateEtaMinutes(location.latitude, location.longitude, order.restaurant.latitude, order.restaurant.longitude) : null;
-    return { orderId: order.id, status: order.status, riderId, location, etaMinutes };
+    return { orderId: order.id, status: order.status, riderId, location, etaMinutes, restaurant: { id: order.restaurant.id, name: order.restaurant.name, address: order.restaurant.address } };
   }
+
+  supportSnapshot(user: AuthUser, orderId: string) { return this.snapshot(user, orderId); }
 
   async riderLocationUpdated(riderId: string, latitude: number, longitude: number, emit: (orderId: string, event: string, payload: unknown) => void) {
     const assignments = await this.prisma.riderAssignment.findMany({ where: { riderId, isActive: true }, include: { order: { include: { restaurant: true } } } });

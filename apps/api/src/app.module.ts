@@ -6,6 +6,7 @@ import { AuthModule } from './auth/auth.module';
 import { OrdersModule } from './orders/orders.module';
 import { RidersModule } from './riders/riders.module';
 import { PaymentsModule } from './payments/payments.module';
+import { SupportModule } from './support/support.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { PaymentsModule } from './payments/payments.module';
     OrdersModule,
     RidersModule,
     PaymentsModule,
+    SupportModule,
     HealthModule,
   ],
 })
