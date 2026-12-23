@@ -45,6 +45,10 @@ describe('Evaluation HTTP integration', () => {
     const response = await fetch(`${await app.getUrl()}/api/eval/actors`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ riders: 1, restaurants: 1, customers: 1, near: { lat: 22.7196, lng: 75.8577 }, rider_capacity: 2 }) });
     expect(response.status).toBe(201);
     const body = await response.json() as { riders: Array<Record<string, unknown>>; restaurants: Array<Record<string, unknown>>; customers: Array<Record<string, unknown>> };
+    expect(Object.keys(body).sort()).toEqual(['customers', 'restaurants', 'riders']);
+    expect(Object.keys(body.riders[0]).sort()).toEqual(['capacity', 'id', 'token']);
+    expect(Object.keys(body.restaurants[0]).sort()).toEqual(['id', 'token']);
+    expect(Object.keys(body.customers[0]).sort()).toEqual(['id', 'token']);
     expect(body.riders[0]).toEqual({ id: 'rider-id', token: expect.any(String), capacity: 2 });
     expect(body.restaurants[0]).toEqual({ id: expect.any(String), token: expect.any(String) });
     expect(body.customers[0]).toEqual({ id: expect.any(String), token: expect.any(String) });

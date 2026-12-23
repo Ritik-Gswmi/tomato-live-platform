@@ -78,7 +78,7 @@ describe('PaymentsService webhook', () => {
     // A valid duplicate can arrive after the order was accepted; event uniqueness still makes it harmless.
     prisma.order.findUnique.mockResolvedValue({ id: 'order-1', totalPaise: 500, status: OrderStatus.PLACED });
     const result = await service.handleWebhook(req.signature, req.body);
-    expect(result).toMatchObject({ duplicate: true, processed: false });
+    expect(result).toEqual({ received: true, processed: false, duplicate: true, eventId: 'evt-1' });
     expect(prisma.payment.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.payment.findFirstOrThrow).toHaveBeenCalledTimes(1);
     expect(prisma.paymentWebhookEvent.update).toHaveBeenCalledTimes(1);
@@ -88,7 +88,7 @@ describe('PaymentsService webhook', () => {
 
   it('records payment and accepts a matching order transactionally', async () => {
     const req = signed();
-    await expect(service.handleWebhook(req.signature, req.body)).resolves.toMatchObject({ processed: true });
+    await expect(service.handleWebhook(req.signature, req.body)).resolves.toEqual({ received: true, processed: true, eventId: 'evt-1' });
     expect(prisma.payment.updateMany).toHaveBeenCalledTimes(1);
     expect(orderStatus).toBe(OrderStatus.ACCEPTED);
     expect(prisma.paymentWebhookEvent.update).toHaveBeenCalledTimes(1);
