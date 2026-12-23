@@ -52,15 +52,16 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 | `POST /api/auth/register` | Customer registration body: name, email, password, optional phone. Returns access token and user. |
 | `POST /api/auth/login` | Email/password; returns access token, token type, expiry, user. |
 | `GET /api/auth/me` | Authenticated profile. |
-| `POST /api/orders` | Customer; requires `Idempotency-Key` (1–255 chars), body `restaurantId`, non-empty `items[]` (`itemName`, `quantity`, `unitPricePaise`). Server computes total in paise and starts at `PLACED`. |
+| `POST /api/orders` | Customer; requires `Idempotency-Key` (1–255 chars), body `restaurantId`, non-empty `items[]` (`itemName`, `quantity`, `unitPricePaise`). Server computes total in paise, creates order `PLACED` and a separate payment `PENDING` atomically. |
 | `GET /api/orders/:id` | Owning customer order. UUID path parameter. |
 | `GET /api/orders/:id/track` | Owning customer tracking snapshot: orderId, status, riderId, fresh location, etaMinutes, restaurant. |
-| `POST /api/orders/:id/status` | Restaurant/rider role and ownership/assignment checks; body `{ "status": "ACCEPTED|READY|PICKED_UP|DELIVERED" }` subject to state machine. |
+| `POST /api/orders/:id/status` | Restaurant/rider role and ownership/assignment checks; body `{ "status": "READY|PICKED_UP|DELIVERED" }` subject to state machine. `ACCEPTED` is webhook-only after verified payment. |
 | `GET /api/riders/:id/offers` | Owning rider; returns `{ offers: [{ offer_id, order_id }] }`. |
 | `POST /api/riders/:id/offers/:offerId/accept` | Owning rider accepts a still-live offer. |
 | `POST /api/riders/:id/location` | Owning rider; body latitude/longitude; refreshes 60-second presence. |
 | `GET /api/riders/nearby?latitude=…&longitude=…&radiusKm=…&requiredCapacity=…` | JWT-authenticated route (the riders controller guard applies) returning fresh available riders meeting capacity. It does not enforce a specific role. |
 | `POST /api/payments/webhook` | Raw JSON body and `X-Signature: t=<unix-seconds>,v1=<64-hex-hmac>`; HMAC-SHA256 over `<timestamp>.` plus exact raw body. Event body `{ id, type: "payment.succeeded", data: { order_id, amount } }`, amount in paise. |
+
 | `POST /api/support/ask` | Authenticated owning customer; body `{ orderId, question }`. Returns factual order/tracking fields, delay category, answer, and `llmUsed`. |
 | `GET /api/health` | Process liveness only; does not check database or Redis readiness. |
 | `POST /api/eval/actors` | Disabled unless evaluation flag is enabled. Body `{ riders, restaurants, customers, near: { lat, lng }, rider_capacity }`; counts 1–100, capacity 1–20. Returns arrays of actors; rider entries are `{ id, token, capacity }`, restaurant/customer entries `{ id, token }`. HTTP 201. |
@@ -87,6 +88,12 @@ No usable test login credentials are currently provided. `prisma/seed.ts` create
 | --- | --- | --- |
 | M1 Authentication and roles | Partially complete | JWT auth, bcrypt registration/login, role/ownership checks exist. No admin provisioning workflow; seeded accounts are unusable. |
 | M2 Order state machine and idempotency | Partially complete | Conditional status updates and customer/key uniqueness exist. No cancellation route; same idempotency key with a different request body silently returns the first order. |
+
+### Order and payment transitions
+
+Order and payment statuses are independent. Order creation atomically creates `order=PLACED` and `payment=PENDING`. A verified, fresh, correctly signed `payment.succeeded` webhook with a matching order ID and exact amount atomically changes `payment=PENDING → SUCCEEDED` and `order=PLACED → ACCEPTED`. Only then may the restaurant advance `ACCEPTED → READY`; an assigned rider advances `READY → PICKED_UP → DELIVERED`. The status endpoint cannot set `ACCEPTED`, and there are no other forward transitions. Invalid signatures/payloads, amount mismatches, non-pending payments, non-PLACED orders, and duplicate event IDs do not accept an order; the transaction rolls back both record changes on failure. Payment status remains separately visible and is never inferred from order status.
+
+Cancellation behavior: no cancellation endpoint or cancellation transition is currently implemented. `CANCELLED` exists in the enum but cannot be set through the order status endpoint. Orders therefore remain in their current state; payment failure/refund handling and cancellation/refund policy require a future explicit flow.
 | M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
 | M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, capacity conditional update, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Live worker not verified. |
 | M5 Realtime tracking and ETA | Partially complete | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, Haversine ETA. ETA targets restaurant coordinates, not customer address, and uses fixed speed/buffer. |

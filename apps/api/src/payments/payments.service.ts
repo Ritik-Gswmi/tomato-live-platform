@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OrderStatus, PaymentStatus, WebhookProcessingStatus } from '@prisma/client';
@@ -44,16 +45,14 @@ export class PaymentsService {
         if (!order) throw new BadRequestException('Order not found');
         if (order.totalPaise !== event.data.amount) throw new ConflictException('Payment amount does not match order total');
         if (order.status !== OrderStatus.PLACED) throw new ConflictException('Order is not awaiting payment');
-        const payment = await tx.payment.create({ data: {
-          orderId: order.id,
-          provider: PROVIDER,
-          providerPaymentId: event.id,
-          idempotencyKey: `webhook:${event.id}`,
-          amountPaise: event.data.amount,
-          status: PaymentStatus.SUCCEEDED,
-        } });
+        const paymentResult = await tx.payment.updateMany({
+          where: { orderId: order.id, status: PaymentStatus.PENDING, amountPaise: event.data.amount },
+          data: { status: PaymentStatus.SUCCEEDED, providerPaymentId: event.id },
+        });
+        if (paymentResult.count !== 1) throw new ConflictException('Order has no pending payment');
         const changed = await tx.order.updateMany({ where: { id: order.id, status: OrderStatus.PLACED }, data: { status: OrderStatus.ACCEPTED } });
         if (changed.count !== 1) throw new ConflictException('Order status changed; retry webhook');
+        const payment = await tx.payment.findFirstOrThrow({ where: { orderId: order.id, providerPaymentId: event.id, status: PaymentStatus.SUCCEEDED } });
         await tx.paymentWebhookEvent.update({ where: { id: webhook.id }, data: {
           paymentId: payment.id,
           processingStatus: WebhookProcessingStatus.PROCESSED,

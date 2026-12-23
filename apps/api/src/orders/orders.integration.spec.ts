@@ -56,16 +56,23 @@ describe('Orders HTTP integration', () => {
   }
   function token(sub: string, role: UserRole) { return jwt.sign({ sub, email: `${role.toLowerCase()}@example.com`, role }); }
 
-  it('allows the restaurant to accept and mark ready, then enqueues dispatch', async () => {
+  it('rejects restaurant acceptance while the order is unpaid', async () => {
     const restaurantToken = token(restaurant.userId, UserRole.RESTAURANT);
-    expect((await call(restaurantToken, OrderStatus.ACCEPTED)).status).toBe(201);
+    expect((await call(restaurantToken, OrderStatus.ACCEPTED)).status).toBe(403);
+    expect(status).toBe(OrderStatus.PLACED);
+    expect(enqueued).toEqual([]);
+  });
+
+  it('allows the restaurant to mark a paid accepted order ready, then enqueues dispatch', async () => {
+    status = OrderStatus.ACCEPTED;
+    const restaurantToken = token(restaurant.userId, UserRole.RESTAURANT);
     expect((await call(restaurantToken, OrderStatus.READY)).status).toBe(201);
     expect(enqueued).toEqual(['10000000-0000-4000-8000-000000000002']);
   });
 
   it('rejects illegal transitions, other restaurant owners, and unassigned riders', async () => {
-    expect((await call(token(restaurant.userId, UserRole.RESTAURANT), OrderStatus.READY)).status).toBe(409);
-    expect((await call(token('other-restaurant', UserRole.RESTAURANT), OrderStatus.ACCEPTED)).status).toBe(403);
+    expect((await call(token(restaurant.userId, UserRole.RESTAURANT), OrderStatus.READY)).status).toBe(403);
+    expect((await call(token('other-restaurant', UserRole.RESTAURANT), OrderStatus.READY)).status).toBe(403);
     status = OrderStatus.READY;
     riderAssignmentFindFirst.mockResolvedValueOnce(null);
     expect((await call(token('rider-user', UserRole.RIDER), OrderStatus.PICKED_UP)).status).toBe(403);

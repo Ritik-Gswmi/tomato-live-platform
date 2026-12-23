@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { OrderStatus, UserRole } from '@prisma/client';
+import { OrderStatus, PaymentStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../auth/auth-user.interface';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -33,10 +33,14 @@ export class OrdersService {
     const totalPaise = dto.items.reduce((sum, item) => sum + item.quantity * item.unitPricePaise, 0);
     if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) throw new BadRequestException('Order total is invalid');
     try {
-      return await this.prisma.$transaction(async (tx) => tx.order.create({ data: {
-        customerId: customer.id, restaurantId: restaurant.id, idempotencyKey: key, status: OrderStatus.PLACED, totalPaise,
-        items: { create: dto.items.map((item) => ({ itemName: item.itemName.trim(), quantity: item.quantity, unitPricePaise: item.unitPricePaise })) },
-      }, include: { items: true } }));
+      return await this.prisma.$transaction(async (tx) => {
+        const order = await tx.order.create({ data: {
+          customerId: customer.id, restaurantId: restaurant.id, idempotencyKey: key, status: OrderStatus.PLACED, totalPaise,
+          items: { create: dto.items.map((item) => ({ itemName: item.itemName.trim(), quantity: item.quantity, unitPricePaise: item.unitPricePaise })) },
+        }, include: { items: true } });
+        await tx.payment.create({ data: { orderId: order.id, provider: 'webhook', idempotencyKey: `order:${order.id}`, amountPaise: totalPaise, status: PaymentStatus.PENDING } });
+        return order;
+      });
     } catch (error) {
       const raced = await this.prisma.order.findUnique({ where: { customerId_idempotencyKey: { customerId: customer.id, idempotencyKey: key } }, include: { items: true } });
       if (raced) return raced;
@@ -50,12 +54,11 @@ export class OrdersService {
     const order = await this.prisma.order.findUnique({ where: { id: orderId }, include: { restaurant: true } });
     if (!order) throw new NotFoundException('Order not found');
     const transitions: Partial<Record<OrderStatus, OrderStatus>> = {
-      [OrderStatus.PLACED]: OrderStatus.ACCEPTED,
       [OrderStatus.ACCEPTED]: OrderStatus.READY,
       [OrderStatus.READY]: OrderStatus.PICKED_UP,
       [OrderStatus.PICKED_UP]: OrderStatus.DELIVERED,
     };
-    const restaurantStep = order.status === OrderStatus.PLACED || order.status === OrderStatus.ACCEPTED;
+    const restaurantStep = order.status === OrderStatus.ACCEPTED;
     if (restaurantStep) {
       if (user.role !== UserRole.RESTAURANT || order.restaurant.userId !== user.sub) throw new ForbiddenException('Only this order’s restaurant can update its preparation status');
     } else {
