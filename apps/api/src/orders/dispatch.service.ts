@@ -20,22 +20,70 @@ export class DispatchService implements OnModuleInit {
     const excluded = new Set(priorOffers.map((offer) => offer.riderId));
     const nearby = await this.locations.nearby(order.restaurant.latitude, order.restaurant.longitude, Number(process.env.RIDER_SEARCH_RADIUS_KM ?? 5));
     const riders = await this.prisma.rider.findMany({ where: { id: { in: nearby.map((rider) => rider.id) }, availability: RiderAvailability.AVAILABLE }, select: { id: true, carryingCapacity: true, activeAssignmentCount: true } });
-    const eligible = nearby.map((location) => riders.find((rider) => rider.id === location.id)).find((rider) => rider && !excluded.has(rider.id) && rider.activeAssignmentCount < rider.carryingCapacity);
-    const offer = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
-      const assigned = await tx.riderAssignment.findFirst({ where: { orderId, isActive: true } });
-      if (assigned) return null;
-      const activeOffer = await tx.riderOffer.findFirst({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { gt: new Date() } } });
-      // A retry after a worker crash may find the offer committed but its
-      // delayed retry not enqueued. Re-enqueueing is safe and closes that gap.
-      if (activeOffer) return activeOffer;
-      await tx.riderOffer.updateMany({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { lte: new Date() } }, data: { status: RiderOfferStatus.EXPIRED } });
-      if (!eligible) return null;
-      const rider = await tx.rider.findUnique({ where: { id: eligible.id } });
-      if (!rider || rider.availability !== RiderAvailability.AVAILABLE || rider.activeAssignmentCount >= rider.carryingCapacity) return null;
-      return tx.riderOffer.create({ data: { orderId, riderId: eligible.id, expiresAt: new Date(Date.now() + OFFER_MS) } });
-    });
-    if (offer) await this.queue.enqueue(orderId, Math.max(0, offer.expiresAt.getTime() - Date.now()));
+    const candidates = nearby
+      .map((location) => riders.find((rider) => rider.id === location.id))
+      .filter(
+        (rider): rider is NonNullable<typeof rider> =>
+          !!rider &&
+          !excluded.has(rider.id) &&
+          rider.activeAssignmentCount < rider.carryingCapacity,
+      );
+    for (const eligible of candidates) {
+      const offer = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+        const assigned = await tx.riderAssignment.findFirst({ where: { orderId, isActive: true } });
+        if (assigned) return null;
+        const activeOffer = await tx.riderOffer.findFirst({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { gt: new Date() } } });
+        // A retry after a worker crash may find the offer committed but its
+        // delayed retry not enqueued. Re-enqueueing is safe and closes that gap.
+        if (activeOffer) return activeOffer;
+        await tx.riderOffer.updateMany({ where: { orderId, status: RiderOfferStatus.PENDING, expiresAt: { lte: new Date() } }, data: { status: RiderOfferStatus.EXPIRED } });
+        // Serialize offer creation and acceptance for this rider.
+        await tx.$queryRaw`SELECT id FROM riders WHERE id = ${eligible.id}::uuid FOR UPDATE`;
+        const rider = await tx.rider.findUnique({ where: { id: eligible.id } });
+        if (!rider || rider.availability !== RiderAvailability.AVAILABLE) return null;
+        const pendingOffers = await tx.riderOffer.count({
+          where: {
+            riderId: rider.id,
+            status: RiderOfferStatus.PENDING,
+            expiresAt: { gt: new Date() },
+          },
+        });
+        if (rider.activeAssignmentCount + pendingOffers >= rider.carryingCapacity) return null;
+        return tx.riderOffer.create({
+          data: {
+            orderId,
+            riderId: rider.id,
+            expiresAt: new Date(Date.now() + OFFER_MS),
+          },
+        });
+      });
+      if (offer) {
+        await this.queue.enqueue(
+          orderId,
+          Math.max(0, offer.expiresAt.getTime() - Date.now()),
+        );
+        return;
+      }
+    }
+    if (candidates.length === 0) {
+      const activeOffer = await this.prisma.riderOffer.findFirst({
+        where: {
+          orderId,
+          status: RiderOfferStatus.PENDING,
+          expiresAt: { gt: new Date() },
+        },
+      });
+      if (activeOffer) {
+        await this.queue.enqueue(
+          orderId,
+          Math.max(0, activeOffer.expiresAt.getTime() - Date.now()),
+        );
+        return;
+      }
+    }
+    // No candidate could take this order right now.
+    await this.queue.enqueue(orderId, 2_000);
   }
 
   async listOffers(riderId: string) {
