@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
-import { OrderStatus, RiderAvailability, RiderOfferStatus } from '@prisma/client';
+import { OrderStatus, Prisma, RiderAvailability, RiderOfferStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiderLocationStore } from '../riders/rider-location.store';
 import { DispatchQueueService } from './dispatch-queue.service';
@@ -97,8 +97,9 @@ export class DispatchService implements OnModuleInit {
   }
 
   async accept(riderId: string, offerId: string) {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.prisma.$transaction(async (tx) => {
         const offer = await tx.riderOffer.findUnique({ where: { id: offerId } });
         if (!offer || offer.riderId !== riderId) throw new NotFoundException('Offer not found');
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${offer.orderId}::uuid FOR UPDATE`;
@@ -118,10 +119,14 @@ export class DispatchService implements OnModuleInit {
         await tx.riderOffer.update({ where: { id: offerId }, data: { status: RiderOfferStatus.ACCEPTED, respondedAt: new Date() } });
         await tx.riderOffer.updateMany({ where: { orderId: offer.orderId, id: { not: offerId }, status: RiderOfferStatus.PENDING }, data: { status: RiderOfferStatus.REJECTED, respondedAt: new Date() } });
         return { offer_id: offerId, order_id: offer.orderId, accepted: true };
-      }, { isolationLevel: 'Serializable' });
-    } catch (error) {
-      if (error instanceof NotFoundException || error instanceof ConflictException) throw error;
-      throw error;
+        }, { isolationLevel: 'Serializable' });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034' && attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 25));
+          continue;
+        }
+        throw error;
+      }
     }
   }
 }

@@ -21,7 +21,7 @@ export class DispatchQueueService implements OnModuleDestroy {
     this.worker = new Worker('order-dispatch', async (job) => {
       await this.processorReady;
       await this.processor!(String(job.data.orderId));
-    }, { connection });
+    }, { connection, concurrency: 3 });
    this.worker.on('failed', (job, error) => {
    this.logger.error(
     `Dispatch job failed: jobId=${job?.id ?? 'unknown'}, ` +
