@@ -20,7 +20,7 @@ npm run db:seed --workspace @tomato-live/api
 npm run dev:api
 ```
 
-In another terminal run `npm run dev:web`. The API listens on port 3000, the Vite app on 5173, health is `GET http://localhost:3000/api/health`, and Swagger UI is `/docs` on the API origin. Vite proxies `/api` to localhost:3000 by default. Docker, database, and Redis were not available during this audit, so the commands above have not been exercised against live local services here.
+In another terminal run `npm run dev:web`. The API listens on port 3000, the Vite app on 5173, health is `GET http://localhost:3000/api/health`, and Swagger UI is `/docs` on the API origin. Vite proxies `/api` to localhost:3000 by default. Docker and the local API were unavailable during this audit. Configured remote PostgreSQL and Redis connectivity was checked, but the setup flow was not exercised end to end.
 
 ## Environment variables
 
@@ -68,7 +68,7 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 
 The WebSocket namespace is `/tracking` on the API origin. Authenticate in Socket.IO handshake `auth: { token }` or bearer header. `tracking:subscribe` body `{ orderId }` is customer-owner checked and acknowledges the current snapshot; `tracking:unsubscribe` body `{ orderId }` leaves the room. Events: `tracking:location` and `order:status`. Clients must resubscribe after reconnect.
 
-## Tests and build
+## Verification results
 
 ```sh
 npm test
@@ -76,7 +76,20 @@ npm run build
 npm run lint
 ```
 
-Audit run on 2026-12-23: tests passed (14 suites, 36 tests); production build passed for API and web; lint failed with 63 ESLint errors. The linter findings include unused variables, `any` usage, and `Buffer` not declared in the lint environment. Docker Compose could not connect to a Docker daemon. No live integration against PostgreSQL/Redis, migration application, HTTP server, or queue worker was verified.
+Verification run on 2026-12-24:
+
+| Check | Result |
+| --- | --- |
+| `npm test` | Passed: 15 suites, 44 tests. These Jest tests use mocked service dependencies. |
+| `npm run build` | Passed: API Nest build and web TypeScript/Vite production build. |
+| `npm run lint` | API lint failed with 80 ESLint errors: 78 `no-explicit-any`, one unused `_context`, and one `Buffer` `no-undef`. The root script stops at API lint; separate web lint passed. |
+| PostgreSQL / Redis | Configured endpoints answered read-only `SELECT 1` and `PING`. |
+| Redis GEO / BullMQ | Disposable GEO search and one uniquely named BullMQ worker job passed; temporary keys and queue were removed. |
+| Migration status | Read-only Prisma status found 4 migrations, with 3 pending. No migrations were applied. |
+| API / simulator | API health at `localhost:3000` was unavailable. The simulator was not run because it creates actors and orders through the API. |
+| Real database concurrency | Not run: no real-PostgreSQL concurrency suite exists in the available test scripts, and the simulator's API prerequisite was unavailable. |
+
+Docker Compose could not connect to a Docker daemon. Connectivity checks do not verify migrations, application flows, or deployment behavior.
 
 ## Test login credentials
 
@@ -95,7 +108,7 @@ Order and payment statuses are independent. Order creation atomically creates `o
 
 Cancellation behavior: no cancellation endpoint or cancellation transition is currently implemented. `CANCELLED` exists in the enum but cannot be set through the order status endpoint. Orders therefore remain in their current state; payment failure/refund handling and cancellation/refund policy require a future explicit flow.
 | M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
-| M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, capacity conditional update, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Live worker not verified. |
+| M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, PostgreSQL capacity trigger, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Application dispatch worker was not verified live. |
 | M5 Realtime tracking and ETA | Partially complete | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, Haversine ETA. ETA targets restaurant coordinates, not customer address, and uses fixed speed/buffer. |
 | M6 Payment webhook verification and idempotency | Partially complete | Raw body HMAC with timestamp tolerance, timing-safe compare, duplicate event uniqueness. This is a generic test provider contract; secret has a code fallback, and live provider integration is absent. |
 | M7 AI support with DB-grounded tool calling | Partially complete | Owner-scoped DB snapshot and allowlisted tool-call loop; deterministic fallback. Model output is not used as the returned answer, and model tool loop behavior is lightly tested. |

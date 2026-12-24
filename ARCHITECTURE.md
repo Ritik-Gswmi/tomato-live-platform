@@ -27,7 +27,7 @@ Nest modules separate authentication, orders, riders, dispatch, tracking, paymen
 | `rider_assignments` | Assignment history with active/released state. Partial unique index allows one active rider per order. |
 | `payments`, `payment_webhook_events` | Payment state and provider event audit. Unique idempotency/provider IDs. |
 
-Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes are defined in the Prisma schema and SQL migrations. Migrations live under `apps/api/prisma/migrations`; the checked-in sequence is initial schema, order idempotency, and dispatch guards. They were inspected but not applied in this environment.
+Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes are defined in the Prisma schema and SQL migrations. Migrations live under `apps/api/prisma/migrations`; the checked-in sequence includes initial schema, order idempotency, dispatch guards, and assignment capacity triggers. PostgreSQL connectivity was verified on 2026-12-24. Read-only migration status found four migrations with three pending; none were applied during this check.
 
 ## Dispatch workflow
 
@@ -35,17 +35,17 @@ Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes
 2. The API commits the conditional status transition, then enqueues a BullMQ job with retries.
 3. The worker reads the ready order and restaurant location, queries fresh Redis GEO locations within the configured radius, then filters candidates against PostgreSQL rider availability/capacity.
 4. It excludes previously offered riders, locks the order row, expires old offers, and creates a 30-second offer to an eligible rider. A delayed queue job attempts another offer after expiry.
-5. Rider lists and accepts an owned offer. Acceptance locks order and rider rows, rechecks expiry and capacity, conditionally increments active assignment count, creates one active assignment, and rejects other pending offers in a serializable transaction.
+5. Rider lists and accepts an owned offer. Acceptance locks order and rider rows, rechecks expiry, availability, and capacity, creates one active assignment, and rejects other pending offers in a serializable transaction. A PostgreSQL trigger reserves capacity when the assignment is inserted; database constraints and the active-order unique index protect the invariants.
 
-Retries and duplicate jobs re-read current state. The database uniqueness and checks protect core invariants even if Redis candidates are stale. Known gap: READY status and queue publication are separate operations. If enqueue fails after the database commit, there is no transactional outbox or periodic READY-order sweeper to recover that order automatically.
+Retries and duplicate jobs re-read current state. Redis GEO supplies candidate IDs only; PostgreSQL is authoritative for availability, capacity reservation, and assignment. The database uniqueness and checks protect core invariants even if Redis candidates are stale. Known gap: READY status and queue publication are separate operations. If enqueue fails after the database commit, there is no transactional outbox or periodic READY-order sweeper to recover that order automatically.
 
 ## Concurrency protection
 
-Order creation relies on the database unique `(customer_id, idempotency_key)` constraint and reloads the winning order after a unique-key race. Status advancement uses `UPDATE ... WHERE status = previous_status` and expects exactly one row. Dispatch locks the order while offering; acceptance locks both order and rider and rechecks current state. A conditional rider update enforces capacity, and a partial unique active-order index prevents double assignment. Rider active counts must also be decremented when assignment lifecycle is completed; audit inspection found the shown delivery status path does not release assignments or decrement counts, so capacity can leak after deliveries.
+Order creation relies on the database unique `(customer_id, idempotency_key)` constraint and reloads the winning order after a unique-key race. Status advancement uses `UPDATE ... WHERE status = previous_status` and expects exactly one row. Dispatch locks the order while offering; acceptance locks both order and rider and rechecks current state. A PostgreSQL trigger conditionally reserves capacity on active assignment insertion, and a partial unique active-order index prevents double assignment. Rider active counts must also be decremented when assignment lifecycle is completed; audit inspection found the shown delivery status path does not release assignments or decrement counts, so capacity can leak after deliveries.
 
 ## Redis GEO and rider offline detection
 
-`riders:geo` stores each rider as longitude/latitude through Redis GEO. Each location update also writes `rider:last-seen:<riderId>` with a 60-second TTL. A GEO search is filtered through batched last-seen key reads; missing presence means stale/offline for nearby-search purposes. PostgreSQL availability and capacity are applied after spatial filtering. Redis is not authoritative. The code does not persist coordinates to PostgreSQL, reconcile availability to `OFFLINE`, or run a dedicated offline detection job. All app instances need the same Redis database and TLS URL where required.
+`riders:geo` stores each rider as longitude/latitude through Redis GEO. Each location update also writes `rider:last-seen:<riderId>` with a 60-second TTL. A GEO search is filtered through batched last-seen key reads; missing presence means stale/offline for nearby-search purposes. PostgreSQL availability and capacity are applied after spatial filtering and rechecked transactionally before assignment. Redis is not authoritative. The code does not persist coordinates to PostgreSQL, reconcile availability to `OFFLINE`, or run a dedicated offline detection job. All app instances need the same Redis database and TLS URL where required. On 2026-12-24, Redis PING, GEO search, and a disposable BullMQ job succeeded; no API-backed dispatch scenario ran.
 
 ## Payment verification
 
@@ -106,7 +106,7 @@ The global API prefix is `/api`; Swagger UI is `/docs`. DTO validation strips/re
 
 ### Release verification
 
-- [ ] Run test/build/lint in CI; currently tests/build pass while lint does not.
+- [ ] Run test/build/lint in CI; on 2026-12-24 tests and both builds passed, web lint passed, and API lint failed with 80 errors (details in README and EVALUATION).
 - [ ] Apply migrations to a disposable deployment database and test registration/login, order flow, rider offer/accept, webhook signature/replay, support ownership, and WebSocket room behavior end-to-end.
 - [ ] Test queue recovery after worker/Redis interruption; current design has no outbox recovery for failed initial enqueue.
 - [ ] Create usable staff accounts through a trusted provisioning path; never use the current placeholder seed credentials.
