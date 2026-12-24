@@ -1,5 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+
+declare const process: {
+  env: Record<string, string | undefined>;
+  exitCode?: number;
+};
 
 type Actor = { id: string; token: string; capacity?: number };
 type Actors = { riders: Actor[]; restaurants: Actor[]; customers: Actor[] };
@@ -17,7 +21,7 @@ const defaults: Config = {
   riderCapacity: Number(process.env.RIDER_CAPACITY ?? 3),
   concurrency: Number(process.env.CONCURRENCY ?? 50),
   durationMs: Number(process.env.DURATION_MS ?? 120_000),
-  pollMs: Number(process.env.POLL_MS ?? 100),
+  pollMs: Number(process.env.POLL_MS ?? 500),
   locationIntervalMs: Number(process.env.LOCATION_INTERVAL_MS ?? 2_000),
   reportPath: process.env.REPORT_PATH,
 };
@@ -57,12 +61,13 @@ function percentile(values: number[], p: number) {
 }
 
 async function main() {
+  let stopping = false;
+  let movingRiders: Promise<void>[] = [];
+  try {
   if (![defaults.orders, defaults.riders, defaults.riderCapacity, defaults.concurrency, defaults.durationMs].every(Number.isFinite)
     || defaults.orders < 1 || defaults.riders < 1 || defaults.riders > 100 || defaults.riderCapacity < 1 || defaults.riderCapacity > 20 || defaults.concurrency < 1) {
     throw new Error('Invalid settings. Riders must be 1–100, capacity 1–20, and counts/concurrency positive.');
   }
-  const startedAt = new Date();
-  const wallStart = Date.now();
   const actors = await request<Actors>('/eval/actors', {
     method: 'POST',
     body: JSON.stringify({ riders: defaults.riders, restaurants: 1, customers: Math.min(defaults.orders, 100), near: { lat: 22.7196, lng: 75.8577 }, rider_capacity: defaults.riderCapacity }),
@@ -70,9 +75,9 @@ async function main() {
   const restaurant = actors.restaurants[0];
   if (!restaurant || actors.riders.length !== defaults.riders || actors.customers.length !== Math.min(defaults.orders, 100)) throw new Error('Evaluation actor endpoint returned an unexpected actor count.');
 
-  let stopping = false;
   let locationUpdates = 0;
-  const movingRiders = actors.riders.map((rider, index) => (async () => {
+  const locationErrors: string[] = [];
+  movingRiders = actors.riders.map((rider, index) => (async () => {
     let tick = 0;
     while (!stopping) {
       const angle = (index + tick) * 0.37;
@@ -88,7 +93,6 @@ async function main() {
       await sleep(defaults.locationIntervalMs);
     }
   })());
-  const locationErrors: string[] = [];
   await Promise.all(actors.riders.map(async (rider) => {
     const latitude = 22.7196 + (Math.random() - 0.5) * 0.003;
     const longitude = 75.8577 + (Math.random() - 0.5) * 0.003;
@@ -102,7 +106,7 @@ async function main() {
     const customer = actors.customers[index % actors.customers.length];
     try {
       const order = await request<{ id: string }>('/orders', {
-        method: 'POST', headers: { 'Idempotency-Key': `dispatch-simulator-${randomUUID()}` },
+        method: 'POST', headers: { 'Idempotency-Key': `dispatch-simulator-${globalThis.crypto.randomUUID()}` },
         body: JSON.stringify({ restaurantId: restaurant.id, items: [{ itemName: 'Simulator order', quantity: 1, unitPricePaise: 100 }] }),
       }, customer.token);
       orderResults[index] = { id: order.id };
@@ -115,6 +119,8 @@ async function main() {
   await pool(created, defaults.concurrency, async (orderId) => {
     await prisma.order.update({ where: { id: orderId }, data: { status: 'ACCEPTED' } });
   });
+  const startedAt = new Date();
+  const wallStart = Date.now();
   const dispatchStarted = new Map<string, number>();
   const dispatchErrors: string[] = [];
   await pool(created, defaults.concurrency, async (orderId) => {
@@ -128,10 +134,11 @@ async function main() {
   const riderAssignments = new Map<string, number>();
   const deadline = wallStart + defaults.durationMs;
   while (accepted.size < created.length && Date.now() < deadline) {
-    await pool(actors.riders, defaults.concurrency, async (rider) => {
+    await pool(actors.riders, Math.min(defaults.concurrency, 5), async (rider) => {
       try {
         const result = await request<{ offers: Offer[] }>(`/riders/${rider.id}/offers`, {}, rider.token);
         for (const offer of result.offers) {
+          if (!created.includes(offer.order_id)) continue;
           if (accepted.has(offer.order_id)) continue;
           try {
             await request(`/riders/${rider.id}/offers/${offer.offer_id}/accept`, { method: 'POST' }, rider.token);
@@ -174,15 +181,19 @@ async function main() {
   const output = JSON.stringify(report, null, 2);
   console.log(output);
   if (defaults.reportPath) {
-    const fs = await import('node:fs/promises');
+    const fsModule = 'node:fs/promises';
+    const fs = await import(fsModule);
     await fs.writeFile(defaults.reportPath, `${output}\n`, 'utf8');
     console.log(`Report written to ${defaults.reportPath}`);
   }
-  await prisma.$disconnect();
+  } finally {
+    stopping = true;
+    await Promise.all(movingRiders);
+    await prisma.$disconnect();
+  }
 }
 
 main().catch(async (error: unknown) => {
   console.error('Simulator failed:', error);
-  await prisma.$disconnect();
   process.exitCode = 1;
 });
