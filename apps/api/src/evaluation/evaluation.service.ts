@@ -7,14 +7,28 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RiderLocationStore } from '../riders/rider-location.store';
 import { CreateEvaluationActorsDto } from './evaluation.dto';
 
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await task(items[index], index);
+    }
+  }));
+  return results;
+}
+
 @Injectable()
 export class EvaluationService {
   constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly config: ConfigService, private readonly locations: RiderLocationStore) {}
 
   async createActors(dto: CreateEvaluationActorsDto) {
-    const riders = await Promise.all(Array.from({ length: dto.riders }, (_, i) => this.createActor(UserRole.RIDER, i, dto.rider_capacity)));
-    const restaurants = await Promise.all(Array.from({ length: dto.restaurants }, (_, i) => this.createActor(UserRole.RESTAURANT, i)));
-    const customers = await Promise.all(Array.from({ length: dto.customers }, (_, i) => this.createActor(UserRole.CUSTOMER, i)));
+    const actorConcurrency = 3;
+    const riders = await mapWithConcurrency(Array.from({ length: dto.riders }, (_, i) => i), actorConcurrency, (i) => this.createActor(UserRole.RIDER, i, dto.rider_capacity));
+    const restaurants = await mapWithConcurrency(Array.from({ length: dto.restaurants }, (_, i) => i), actorConcurrency, (i) => this.createActor(UserRole.RESTAURANT, i));
+    const customers = await mapWithConcurrency(Array.from({ length: dto.customers }, (_, i) => i), actorConcurrency, (i) => this.createActor(UserRole.CUSTOMER, i));
     await Promise.all(riders.map((rider, i) => {
       // A small deterministic grid (roughly 100–500 m) around the evaluation center.
       const lat = dto.near.lat + ((i % 5) - 2) * 0.001;
