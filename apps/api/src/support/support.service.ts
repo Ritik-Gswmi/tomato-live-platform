@@ -19,7 +19,7 @@ export class SupportService {
     // This ownership check happens before any model call, and every tool call reuses the same check.
     const snapshot = await this.tracking.supportSnapshot(user, orderId);
     const facts = this.facts(snapshot);
-    let llmUsed = false;
+    let toolsCalled = 0;
     // Operations always receives a deterministic classification, even when the LLM is offline.
     let delayReason: string | null = this.classify(snapshot);
     try {
@@ -28,23 +28,35 @@ export class SupportService {
         { role: 'user', content: `Order ${orderId}. Customer asks: ${question}` },
       ];
       for (let i = 0; i < 4; i++) {
-        const turn = await this.llm.complete(messages, toolDefinitions);
-        llmUsed = true;
+        const turn = await this.llm.complete(messages, toolDefinitions, i === 0);
         if (!turn.tool_calls?.length) break;
         messages.push({ role: 'assistant', content: turn.content ?? null, tool_calls: turn.tool_calls });
         for (const call of turn.tool_calls) {
           const args = JSON.parse(call.function.arguments) as { orderId?: string };
           if (args.orderId !== orderId) throw new Error('Model requested a different order');
-          const result = this.runTool(call.function.name, snapshot);
+          const freshSnapshot = await this.tracking.supportSnapshot(user, orderId);
+          const result = this.runTool(call.function.name, freshSnapshot);
+          toolsCalled++;
           if (call.function.name === 'classify_delay_reason') delayReason = (result as { category: string }).category;
           messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
         }
       }
     } catch {
       // LLM is optional: the answer below is composed solely from application facts.
-      llmUsed = false;
+      toolsCalled = 0;
     }
-    return { orderId, answer: this.deterministicAnswer(facts, question, delayReason), orderStatus: facts.status, restaurant: facts.restaurant, riderLocation: facts.riderLocation, etaMinutes: facts.etaMinutes, delayReason, llmUsed };
+    return { orderId, answer: this.deterministicAnswer(facts, question, delayReason), orderStatus: facts.status, restaurant: facts.restaurant, riderLocation: facts.riderLocation, etaMinutes: facts.etaMinutes, delayReason, llmUsed: toolsCalled > 0, toolCalls: toolsCalled };
+  }
+
+  async classifyForOps(orderId: string) {
+    const snapshot = await this.tracking.operationalSnapshot(orderId);
+    return {
+      orderId: snapshot.orderId,
+      status: snapshot.status,
+      delayReason: this.classify(snapshot),
+      riderLocation: snapshot.location,
+      etaMinutes: snapshot.etaMinutes,
+    };
   }
 
   private runTool(name: string, snapshot: any): unknown {

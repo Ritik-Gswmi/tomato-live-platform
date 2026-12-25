@@ -52,9 +52,9 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 | `POST /api/auth/register` | Customer registration body: name, email, password, optional phone. Returns access token and user. |
 | `POST /api/auth/login` | Email/password; returns access token, token type, expiry, user. |
 | `GET /api/auth/me` | Authenticated profile. |
-| `POST /api/orders` | Customer; requires `Idempotency-Key` (1–255 chars), body `restaurantId`, non-empty `items[]` (`itemName`, `quantity`, `unitPricePaise`). Server computes total in paise, creates order `PLACED` and a separate payment `PENDING` atomically. |
+| `POST /api/orders` | Customer; requires `Idempotency-Key`, body `restaurantId`, non-empty `items[]`, and paired optional `deliveryLatitude`/`deliveryLongitude`. Supply delivery coordinates to receive a customer-destination ETA. Creates order `PLACED` and payment `PENDING` atomically. |
 | `GET /api/orders/:id` | Owning customer order. UUID path parameter. |
-| `GET /api/orders/:id/track` | Owning customer tracking snapshot: orderId, status, riderId, fresh location, etaMinutes, restaurant. |
+| `GET /api/orders/:id/track` | Owning customer snapshot with status, rider, fresh location, delivery destination, and ETA to the customer coordinates after pickup. |
 | `POST /api/orders/:id/status` | Restaurant/rider role and ownership/assignment checks; body `{ "status": "READY|PICKED_UP|DELIVERED" }` subject to state machine. `ACCEPTED` is webhook-only after verified payment. |
 | `GET /api/riders/:id/offers` | Owning rider; returns `{ offers: [{ offer_id, order_id }] }`. |
 | `POST /api/riders/:id/offers/:offerId/accept` | Owning rider accepts a still-live offer. |
@@ -62,11 +62,12 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 | `GET /api/riders/nearby?latitude=…&longitude=…&radiusKm=…&requiredCapacity=…` | JWT-authenticated route (the riders controller guard applies) returning fresh available riders meeting capacity. It does not enforce a specific role. |
 | `POST /api/payments/webhook` | Raw JSON body and `X-Signature: t=<unix-seconds>,v1=<64-hex-hmac>`; HMAC-SHA256 over `<timestamp>.` plus exact raw body. Event body `{ id, type: "payment.succeeded", data: { order_id, amount } }`, amount in paise. |
 
-| `POST /api/support/ask` | Authenticated owning customer; body `{ orderId, question }`. Returns factual order/tracking fields, delay category, answer, and `llmUsed`. |
+| `POST /api/support/ask` | Authenticated owning customer; body `{ orderId, question }`. The configured model must call read-only order/location/ETA/delay tools; answers are composed from verified application facts. Deterministic fallback works when the model is unavailable. |
+| `GET /api/support/orders/:id/delay` | Admin-only live operational delay classification from current order state, rider assignment/location, and ETA. |
 | `GET /api/health` | Process liveness only; does not check database or Redis readiness. |
 | `POST /api/eval/actors` | Disabled unless evaluation flag is enabled. Body `{ riders, restaurants, customers, near: { lat, lng }, rider_capacity }`; counts 1–100, capacity 1–20. Returns arrays of actors; rider entries are `{ id, token, capacity }`, restaurant/customer entries `{ id, token }`. HTTP 201. |
 
-The WebSocket namespace is `/tracking` on the API origin. Authenticate in Socket.IO handshake `auth: { token }` or bearer header. `tracking:subscribe` body `{ orderId }` is customer-owner checked and acknowledges the current snapshot; `tracking:unsubscribe` body `{ orderId }` leaves the room. Events: `tracking:location` and `order:status`. Clients must resubscribe after reconnect.
+The WebSocket namespace is `/tracking` on the API origin. Authenticate in Socket.IO handshake `auth: { token }` or bearer header. `tracking:subscribe` body `{ orderId }` is customer-owner checked and acknowledges the current snapshot; `tracking:unsubscribe` body `{ orderId }` leaves the room. Events: `tracking:location` carries rider coordinates and a recalculated customer-destination ETA after pickup; `order:status` carries status changes. Clients must resubscribe after reconnect.
 
 ## Verification results
 
@@ -109,9 +110,9 @@ Order and payment statuses are independent. Order creation atomically creates `o
 Cancellation behavior: no cancellation endpoint or cancellation transition is currently implemented. `CANCELLED` exists in the enum but cannot be set through the order status endpoint. Orders therefore remain in their current state; payment failure/refund handling and cancellation/refund policy require a future explicit flow.
 | M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
 | M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, PostgreSQL capacity trigger, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Application dispatch worker was not verified live. |
-| M5 Realtime tracking and ETA | Partially complete | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, Haversine ETA. ETA targets restaurant coordinates, not customer address, and uses fixed speed/buffer. |
-| M6 Payment webhook verification and idempotency | Partially complete | Raw body HMAC with timestamp tolerance, timing-safe compare, duplicate event uniqueness. This is a generic test provider contract; secret has a code fallback, and live provider integration is absent. |
-| M7 AI support with DB-grounded tool calling | Partially complete | Owner-scoped DB snapshot and allowlisted tool-call loop; deterministic fallback. Model output is not used as the returned answer, and model tool loop behavior is lightly tested. |
+| M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is PICKED_UP; estimate uses fixed speed and buffer. |
+| M6 Payment webhook verification and idempotency | Implemented for the mock provider | Raw-body HMAC, timestamp tolerance, timing-safe comparison, event-ID idempotency, and transactional payment/order transition. `PAYMENT_WEBHOOK_SECRET` is required from deployment configuration; no code fallback. |
+| M7 AI support and delay classification | Implemented with grounded deterministic output | Customer support requires order/location/ETA/delay tool calls when the model is configured; the returned facts and answer are composed from application data. Admins can read live delay classifications from `/api/support/orders/:id/delay`. |
 
 ## AI usage log
 

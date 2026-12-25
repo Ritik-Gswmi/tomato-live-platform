@@ -33,6 +33,9 @@ describe('SupportService', () => {
     const result = await service.ask(user, snapshot.orderId, 'Why is it late?');
     expect(result.delayReason).toBe('restaurant_preparation');
     expect(result.answer).toContain('restaurant_preparation');
+    expect(result.llmUsed).toBe(true);
+    expect(tracking.supportSnapshot).toHaveBeenCalledTimes(2);
+    expect(llm.complete.mock.calls[0][2]).toBe(true);
   });
 
   it('checks ownership before invoking the model', async () => {
