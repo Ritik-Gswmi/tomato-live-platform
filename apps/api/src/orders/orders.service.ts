@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { OrderStatus, PaymentStatus, UserRole } from '@prisma/client';
+import { OrderStatus, PaymentStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../auth/auth-user.interface';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -67,11 +67,19 @@ export class OrdersService {
       if (!rider || !(await this.prisma.riderAssignment.findFirst({ where: { orderId, riderId: rider.id, isActive: true } }))) throw new ForbiddenException('Only an assigned rider can update delivery status');
     }
     if (transitions[order.status] !== target) throw new ConflictException(`Illegal order transition: ${order.status} to ${target}`);
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const result = await tx.order.updateMany({ where: { id: orderId, status: order.status }, data: { status: target } });
-      if (result.count !== 1) throw new ConflictException('Order status changed; reload and retry');
-      return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
-    });
+    let updated;
+    try {
+      updated = await this.prisma.order.update({
+        where: { id: orderId, status: order.status },
+        data: { status: target },
+        include: { items: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new ConflictException('Order status changed; reload and retry');
+      }
+      throw error;
+    }
     if (target === OrderStatus.READY) await this.dispatch.enqueue(orderId);
     this.gateway.emitOrderEvent(orderId, 'order:status', { orderId, status: target, updatedAt: updated.updatedAt });
     return updated;

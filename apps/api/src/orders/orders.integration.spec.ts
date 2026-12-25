@@ -1,7 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { JwtModule, JwtService } from '@nestjs/jwt';
-import { OrderStatus, UserRole } from '@prisma/client';
+import { OrderStatus, Prisma, UserRole } from '@prisma/client';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 import { DispatchQueueService } from './dispatch-queue.service';
@@ -18,6 +18,10 @@ describe('Orders HTTP integration', () => {
   let enqueued: string[];
   const restaurant = { id: '10000000-0000-4000-8000-000000000001', userId: 'restaurant-user' };
   const riderAssignmentFindFirst = jest.fn<Promise<{ id: string } | null>, [{ where: { orderId: string; riderId: string; isActive: boolean } }]>(async () => ({ id: 'assignment-1' }));
+  const orderUpdate = jest.fn(async ({ data }: { data: { status: OrderStatus } }) => {
+    status = data.status;
+    return { id: '10000000-0000-4000-8000-000000000002', status, items: [] };
+  });
   let prisma: PrismaService;
   prisma = {
     customer: { findUnique: jest.fn(async () => ({ id: 'customer-1' })) },
@@ -26,6 +30,7 @@ describe('Orders HTTP integration', () => {
       findUnique: jest.fn(async () => ({ id: '10000000-0000-4000-8000-000000000002', status, restaurant, items: [] })),
       findUniqueOrThrow: jest.fn(async () => ({ id: '10000000-0000-4000-8000-000000000002', status, items: [] })),
       create: jest.fn(async ({ data }: { data: { status: OrderStatus; totalPaise: number } }) => ({ id: '10000000-0000-4000-8000-000000000002', status: data.status, totalPaise: data.totalPaise, items: [] })),
+      update: orderUpdate,
       updateMany: jest.fn(async ({ data }: { data: { status: OrderStatus } }) => { status = data.status; return { count: 1 }; }),
     },
     rider: { findUnique: jest.fn(async () => ({ id: 'rider-1' })) },
@@ -80,5 +85,16 @@ describe('Orders HTTP integration', () => {
 
   it('rejects invalid status values', async () => {
     expect((await call(token(restaurant.userId, UserRole.RESTAURANT), 'BOGUS')).status).toBe(400);
+  });
+
+  it('rejects a status update when the order changed concurrently', async () => {
+    status = OrderStatus.ACCEPTED;
+    orderUpdate.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Record to update not found.', {
+      code: 'P2025',
+      clientVersion: 'test',
+    }));
+    const response = await call(token(restaurant.userId, UserRole.RESTAURANT), OrderStatus.READY);
+    expect(response.status).toBe(409);
+    expect(enqueued).toEqual([]);
   });
 });

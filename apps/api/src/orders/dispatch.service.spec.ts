@@ -82,6 +82,59 @@ describe('DispatchService acceptance races', () => {
     expect(prisma.riderAssignment).toBeUndefined();
   });
 
+  it('skips riders whose capacity is already occupied by pending offers', async () => {
+    const enqueue = jest.fn().mockResolvedValue(undefined);
+    const tx: any = {
+      $queryRaw: jest.fn()
+        .mockResolvedValueOnce([{ status: OrderStatus.READY, hasActiveAssignment: false }])
+        .mockResolvedValueOnce([{ id: 'rider-a', carryingCapacity: 1, activeAssignmentCount: 0 }])
+        .mockResolvedValueOnce([{ id: 'rider-b', carryingCapacity: 1, activeAssignmentCount: 0 }]),
+      riderOffer: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        count: jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0),
+        create: jest.fn().mockResolvedValue({ id: 'offer-b', expiresAt: new Date(Date.now() + 30_000) }),
+      },
+    };
+    const prisma: any = {
+      order: { findUnique: jest.fn().mockResolvedValue({ status: OrderStatus.READY, restaurant: { latitude: 1, longitude: 2 } }) },
+      $transaction: (callback: any) => callback(tx),
+    };
+    const locations: any = { nearby: jest.fn().mockResolvedValue([
+      { id: 'rider-a', distanceKm: 0.1 },
+      { id: 'rider-b', distanceKm: 0.2 },
+    ]) };
+    const service = new DispatchService(prisma, locations, { enqueue } as any);
+
+    await service.dispatch('order-1');
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    expect(tx.riderOffer.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ riderId: 'rider-b' }),
+    }));
+    expect(enqueue).toHaveBeenCalledWith('order-1', expect.any(Number));
+  });
+
+  it('does not create or requeue an offer when an order is cancelled during dispatch', async () => {
+    const enqueue = jest.fn();
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([{ status: OrderStatus.CANCELLED, hasActiveAssignment: false }]),
+    };
+    const prisma: any = {
+      order: {
+        findUnique: jest.fn().mockResolvedValue({ status: OrderStatus.READY, restaurant: { latitude: 1, longitude: 2 } }),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      $transaction: (callback: any) => callback(tx),
+    };
+    const locations: any = { nearby: jest.fn().mockResolvedValue([{ id: 'rider-a', distanceKm: 0 }]) };
+    const service = new DispatchService(prisma, locations, { enqueue } as any);
+
+    await service.dispatch('order-1');
+
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it('re-enqueues an existing pending offer after a duplicate worker retry', async () => {
     const expiresAt = new Date(Date.now() + 12_000);
     const activeOffer = { id: 'offer-existing', orderId: 'order-1', riderId: 'rider-a', status: RiderOfferStatus.PENDING, expiresAt };
@@ -89,11 +142,13 @@ describe('DispatchService acceptance races', () => {
     const prisma: any = {
       order: { findUnique: jest.fn().mockResolvedValue({ status: OrderStatus.READY, restaurant: { latitude: 1, longitude: 2 } }) },
       riderAssignment: { findFirst: jest.fn().mockResolvedValue(null) },
-      riderOffer: { findMany: jest.fn().mockResolvedValue([{ riderId: 'rider-a' }]) },
+      riderOffer: {
+        findMany: jest.fn().mockResolvedValue([{ riderId: 'rider-a' }]),
+        findFirst: jest.fn().mockResolvedValue(activeOffer),
+      },
       rider: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (callback: any) => callback({
-        $queryRaw: jest.fn().mockResolvedValue([]),
-        riderAssignment: { findFirst: jest.fn().mockResolvedValue(null) },
+        $queryRaw: jest.fn().mockResolvedValue([{ status: OrderStatus.READY, hasActiveAssignment: false }]),
         riderOffer: { findFirst: jest.fn().mockResolvedValue(activeOffer), updateMany: jest.fn() },
       })),
     };
