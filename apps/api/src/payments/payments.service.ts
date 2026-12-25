@@ -76,7 +76,8 @@ export class PaymentsService {
     if (!Number.isSafeInteger(timestamp) || !Number.isFinite(tolerance) || tolerance <= 0 || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > tolerance) {
       throw new UnauthorizedException('Webhook timestamp is outside the allowed 300-second tolerance');
     }
-    const secret = this.config.get<string>('PAYMENT_WEBHOOK_SECRET') ?? 'whsec_aiopen_r2_test';
+    const secret = this.config.get<string>('PAYMENT_WEBHOOK_SECRET');
+    if (!secret) throw new UnauthorizedException('Payment webhook signing secret is not configured');
     const expected = createHmac('sha256', secret).update(`${match[1]}.`).update(rawBody).digest();
     const actual = Buffer.from(match[2], 'hex');
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new UnauthorizedException('Invalid webhook signature');

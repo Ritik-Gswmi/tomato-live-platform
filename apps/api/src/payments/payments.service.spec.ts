@@ -52,7 +52,7 @@ describe('PaymentsService webhook', () => {
         }
       }),
     };
-    service = new PaymentsService(prisma, { get: () => undefined } as any);
+    service = new PaymentsService(prisma, { get: (key: string) => key === 'PAYMENT_WEBHOOK_SECRET' ? 'whsec_aiopen_r2_test' : undefined } as any);
   });
 
   function signed(body = JSON.stringify(event), time = Math.floor(Date.now() / 1000)) {
