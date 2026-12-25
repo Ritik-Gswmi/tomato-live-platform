@@ -9,7 +9,7 @@ describe('TrackingService', () => {
   } as any;
   const locations = { get: jest.fn().mockResolvedValue(null) } as any;
   const service = new TrackingService(prisma, locations);
-  const order = { id: 'order-1', status: OrderStatus.PICKED_UP, customer: { userId: 'customer-1' }, restaurant: { latitude: 12.9, longitude: 77.6 }, assignments: [{ riderId: 'rider-1', rider: { id: 'rider-1' } }] };
+  const order = { id: 'order-1', status: OrderStatus.PICKED_UP, deliveryLatitude: 12.95, deliveryLongitude: 77.65, customer: { userId: 'customer-1' }, restaurant: { latitude: 12.9, longitude: 77.6 }, assignments: [{ riderId: 'rider-1', rider: { id: 'rider-1' } }] };
   beforeEach(() => jest.clearAllMocks());
 
   it('allows the owning customer and rejects another user before a tracking snapshot is returned', async () => {
@@ -22,10 +22,12 @@ describe('TrackingService', () => {
   });
 
   it('recalculates and emits ETA with each active rider location update', async () => {
-    prisma.riderAssignment.findMany.mockResolvedValue([{ orderId: 'order-1', order: { restaurant: order.restaurant } }]);
+    prisma.riderAssignment.findMany.mockResolvedValue([{ orderId: 'order-1', order: { status: OrderStatus.PICKED_UP, deliveryLatitude: order.deliveryLatitude, deliveryLongitude: order.deliveryLongitude } }]);
     const emit = jest.fn();
     await service.riderLocationUpdated('rider-1', 12.91, 77.61, emit);
-    expect(emit).toHaveBeenCalledWith('order-1', 'tracking:location', expect.objectContaining({ riderId: 'rider-1', latitude: 12.91, longitude: 77.61, etaMinutes: expect.any(Number) }));
+    const etaToCustomer = estimateEtaMinutes(12.91, 77.61, order.deliveryLatitude, order.deliveryLongitude);
+    expect(emit).toHaveBeenCalledWith('order-1', 'tracking:location', expect.objectContaining({ riderId: 'rider-1', latitude: 12.91, longitude: 77.61, etaMinutes: etaToCustomer }));
+    expect(etaToCustomer).not.toBe(estimateEtaMinutes(12.91, 77.61, order.restaurant.latitude, order.restaurant.longitude));
     expect(estimateEtaMinutes(12.9, 77.6, 12.9, 77.6)).toBe(5);
   });
 });

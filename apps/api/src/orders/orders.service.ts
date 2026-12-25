@@ -36,6 +36,8 @@ export class OrdersService {
       return await this.prisma.$transaction(async (tx) => {
         const order = await tx.order.create({ data: {
           customerId: customer.id, restaurantId: restaurant.id, idempotencyKey: key, status: OrderStatus.PLACED, totalPaise,
+          deliveryLatitude: dto.deliveryLatitude ?? null,
+          deliveryLongitude: dto.deliveryLongitude ?? null,
           items: { create: dto.items.map((item) => ({ itemName: item.itemName.trim(), quantity: item.quantity, unitPricePaise: item.unitPricePaise })) },
         }, include: { items: true } });
         await tx.payment.create({ data: { orderId: order.id, provider: 'webhook', idempotencyKey: `order:${order.id}`, amountPaise: totalPaise, status: PaymentStatus.PENDING } });

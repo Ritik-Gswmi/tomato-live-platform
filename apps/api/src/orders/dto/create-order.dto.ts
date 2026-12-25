@@ -1,4 +1,4 @@
-import { ArrayMinSize, IsArray, IsInt, IsString, IsUUID, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsInt, IsLatitude, IsLongitude, IsString, IsUUID, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateOrderItemDto {
@@ -9,6 +9,8 @@ export class CreateOrderItemDto {
 
 export class CreateOrderDto {
   @IsUUID() restaurantId!: string;
+  @ValidateIf((order) => order.deliveryLatitude !== undefined || order.deliveryLongitude !== undefined) @IsLatitude() deliveryLatitude?: number;
+  @ValidateIf((order) => order.deliveryLatitude !== undefined || order.deliveryLongitude !== undefined) @IsLongitude() deliveryLongitude?: number;
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => CreateOrderItemDto)
   items!: CreateOrderItemDto[];
 }
