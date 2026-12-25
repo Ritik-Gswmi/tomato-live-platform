@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { resolve } from 'node:path';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
@@ -13,6 +14,12 @@ import { EvaluationModule } from './evaluation/evaluation.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      envFilePath: [
+        resolve(process.cwd(), 'apps/api/.env'),
+        resolve(process.cwd(), '.env'),
+        resolve(__dirname, '../.env'),
+        resolve(__dirname, '../../.env'),
+      ],
       validate: (env: Record<string, unknown>) => {
         const secret = String(env.JWT_SECRET ?? '');
         if (secret.length < 32) throw new Error('JWT_SECRET must contain at least 32 characters');

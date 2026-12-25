@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { RiderAvailability, UserRole } from '@prisma/client';
+import { RiderAvailability, RiderOfferStatus, UserRole } from '@prisma/client';
 import { AuthUser } from '../auth/auth-user.interface';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiderLocationStore } from './rider-location.store';
@@ -12,8 +12,30 @@ export class RidersService {
   constructor(private readonly prisma: PrismaService, private readonly locations: RiderLocationStore, private readonly dispatch: DispatchService, private readonly tracking: TrackingService, private readonly gateway: TrackingGateway) {}
 
   async listOffers(user: AuthUser, riderId: string) {
-    const rider = await this.ownedRider(user, riderId);
-    return this.dispatch.listOffers(rider.id);
+    if (user.role !== UserRole.RIDER) throw new ForbiddenException('Only riders can access rider offers');
+    const rows = await this.prisma.$queryRaw<Array<{
+      riderId: string;
+      userId: string;
+      offerId: string | null;
+      orderId: string | null;
+    }>>`
+      SELECT r.id::text AS "riderId", r.user_id::text AS "userId",
+             o.id::text AS "offerId", o.order_id::text AS "orderId"
+      FROM riders r
+      LEFT JOIN rider_offers o
+        ON o.rider_id = r.id
+       AND o.status = ${RiderOfferStatus.PENDING}::"RiderOfferStatus"
+       AND o.expires_at > ${new Date()}
+      WHERE r.id = ${riderId}::uuid
+      ORDER BY o.offered_at ASC NULLS LAST
+    `;
+    if (!rows.length) throw new NotFoundException('Rider not found');
+    if (rows[0].userId !== user.sub) throw new ForbiddenException('Riders can only access their own offers');
+    return {
+      offers: rows.flatMap(({ offerId, orderId }) =>
+        offerId && orderId ? [{ offer_id: offerId, order_id: orderId }] : [],
+      ),
+    };
   }
 
   async acceptOffer(user: AuthUser, riderId: string, offerId: string) {

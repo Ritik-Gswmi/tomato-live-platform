@@ -4,6 +4,21 @@ import { RidersService } from './riders.service';
 
 describe('RidersService', () => {
   const user = { sub: 'user-1', role: UserRole.RIDER, email: 'rider@example.com' };
+  it('lists pending rider offers and omits the empty-join row', async () => {
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { riderId: 'r-1', userId: user.sub, offerId: 'offer-1', orderId: 'order-1' },
+        { riderId: 'r-1', userId: user.sub, offerId: null, orderId: null },
+      ]),
+    } as any;
+    const service = new RidersService(prisma, {} as any, {} as any, {} as any, {} as any);
+
+    await expect(service.listOffers(user, 'r-1')).resolves.toEqual({
+      offers: [{ offer_id: 'offer-1', order_id: 'order-1' }],
+    });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
   it('authorizes the rider and stores a location without writing coordinates to PostgreSQL', async () => {
     const prisma = { rider: { findUnique: jest.fn().mockResolvedValue({ id: 'r-1', userId: user.sub }) } } as any;
     const locations = { update: jest.fn().mockResolvedValue(undefined) } as any;

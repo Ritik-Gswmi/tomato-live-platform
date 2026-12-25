@@ -37,8 +37,10 @@ describe('public API contracts', () => {
   });
 
   it('preserves the rider offers response shape', async () => {
-    const dispatch = { listOffers: jest.fn().mockResolvedValue({ offers: [{ offer_id: 'offer-1', order_id: 'order-1' }] }) };
-    const service = new RidersService({ rider: { findUnique: jest.fn().mockResolvedValue({ id: 'rider-1', userId: 'user-1' }) } } as any, {} as any, dispatch as any, {} as any, {} as any);
+    const prisma = { $queryRaw: jest.fn().mockResolvedValue([
+      { riderId: 'rider-1', userId: 'user-1', offerId: 'offer-1', orderId: 'order-1' },
+    ]) };
+    const service = new RidersService(prisma as any, {} as any, {} as any, {} as any, {} as any);
     await expect(service.listOffers({ sub: 'user-1', role: 'RIDER', email: 'r@example.com' } as any, 'rider-1'))
       .resolves.toEqual({ offers: [{ offer_id: 'offer-1', order_id: 'order-1' }] });
   });
