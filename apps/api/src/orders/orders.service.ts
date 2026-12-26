@@ -27,7 +27,10 @@ export class OrdersService {
     const customer = await this.prisma.customer.findUnique({ where: { userId: user.sub } });
     if (!customer) throw new ForbiddenException('Customer profile is required');
     const existing = await this.prisma.order.findUnique({ where: { customerId_idempotencyKey: { customerId: customer.id, idempotencyKey: key } }, include: { items: true } });
-    if (existing) return existing;
+    if (existing) {
+      this.assertIdempotentRequestMatches(existing, dto);
+      return existing;
+    }
     const restaurant = await this.prisma.restaurant.findUnique({ where: { id: dto.restaurantId }, select: { id: true } });
     if (!restaurant) throw new NotFoundException('Restaurant not found');
     const totalPaise = dto.items.reduce((sum, item) => sum + item.quantity * item.unitPricePaise, 0);
@@ -45,9 +48,52 @@ export class OrdersService {
       });
     } catch (error) {
       const raced = await this.prisma.order.findUnique({ where: { customerId_idempotencyKey: { customerId: customer.id, idempotencyKey: key } }, include: { items: true } });
-      if (raced) return raced;
+      if (raced) {
+        this.assertIdempotentRequestMatches(raced, dto);
+        return raced;
+      }
       throw error;
     }
+  }
+
+  private assertIdempotentRequestMatches(order: {
+    restaurantId: string;
+    deliveryLatitude: number | null;
+    deliveryLongitude: number | null;
+    items: Array<{ itemName: string; quantity: number; unitPricePaise: number }>;
+  }, dto: CreateOrderDto) {
+    const normalizeItems = (items: Array<{ itemName: string; quantity: number; unitPricePaise: number }>) => items
+      .map(({ itemName, quantity, unitPricePaise }) => ({ itemName: itemName.trim(), quantity, unitPricePaise }))
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    const existingItems = normalizeItems(order.items);
+    const requestedItems = normalizeItems(dto.items);
+    const matches = order.restaurantId === dto.restaurantId
+      && order.deliveryLatitude === (dto.deliveryLatitude ?? null)
+      && order.deliveryLongitude === (dto.deliveryLongitude ?? null)
+      && JSON.stringify(existingItems) === JSON.stringify(requestedItems);
+    if (!matches) throw new ConflictException('Idempotency-Key was already used with a different order request');
+  }
+
+  async cancel(user: AuthUser, orderId: string) {
+    if (user.role !== UserRole.CUSTOMER) throw new ForbiddenException('Only customers can cancel orders');
+    const order = await this.tracking.ownedOrder(user, orderId);
+    if (order.status !== OrderStatus.PLACED) throw new ConflictException('Only placed orders can be cancelled');
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.updateMany({
+        where: { orderId, status: PaymentStatus.PENDING },
+        data: { status: PaymentStatus.CANCELLED },
+      });
+      if (payment.count !== 1) throw new ConflictException('Only unpaid orders can be cancelled');
+      const cancelled = await tx.order.updateMany({
+        where: { id: orderId, customerId: order.customerId, status: OrderStatus.PLACED },
+        data: { status: OrderStatus.CANCELLED },
+      });
+      if (cancelled.count !== 1) throw new ConflictException('Order status changed; reload and retry');
+      return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+    });
+    this.gateway.emitOrderEvent(orderId, 'order:status', { orderId, status: OrderStatus.CANCELLED, updatedAt: updated.updatedAt });
+    return updated;
   }
 
   async updateStatus(user: AuthUser, orderId: string, next: string) {

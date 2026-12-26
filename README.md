@@ -56,6 +56,7 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 | `GET /api/orders/:id` | Owning customer order. UUID path parameter. |
 | `GET /api/orders/:id/track` | Owning customer snapshot with status, rider, fresh location, delivery destination, and ETA to the customer coordinates after pickup. |
 | `POST /api/orders/:id/status` | Restaurant/rider role and ownership/assignment checks; body `{ "status": "READY|PICKED_UP|DELIVERED" }` subject to state machine. `ACCEPTED` is webhook-only after verified payment. |
+| `POST /api/orders/:id/cancel` | Owning customer may cancel an unpaid order while it is still `PLACED`. The pending payment is cancelled atomically. |
 | `GET /api/riders/:id/offers` | Owning rider; returns `{ offers: [{ offer_id, order_id }] }`. |
 | `POST /api/riders/:id/offers/:offerId/accept` | Owning rider accepts a still-live offer. |
 | `POST /api/riders/:id/location` | Owning rider; body latitude/longitude; refreshes 60-second presence. |
@@ -101,13 +102,13 @@ No usable test login credentials are currently provided. `prisma/seed.ts` create
 | Requirement | Status | Evidence / limitation |
 | --- | --- | --- |
 | M1 Authentication and roles | Partially complete | JWT auth, bcrypt registration/login, role/ownership checks exist. No admin provisioning workflow; seeded accounts are unusable. |
-| M2 Order state machine and idempotency | Partially complete | Conditional status updates and customer/key uniqueness exist. No cancellation route; same idempotency key with a different request body silently returns the first order. |
+| M2 Order state machine and idempotency | Implemented | Conditional status updates, customer/key uniqueness, and request-body matching exist. Reusing a key for a different normalized order request returns `409`. Owning customers can cancel only while an order is `PLACED` and its payment is `PENDING`. |
 
 ### Order and payment transitions
 
 Order and payment statuses are independent. Order creation atomically creates `order=PLACED` and `payment=PENDING`. A verified, fresh, correctly signed `payment.succeeded` webhook with a matching order ID and exact amount atomically changes `payment=PENDING → SUCCEEDED` and `order=PLACED → ACCEPTED`. Only then may the restaurant advance `ACCEPTED → READY`; an assigned rider advances `READY → PICKED_UP → DELIVERED`. The status endpoint cannot set `ACCEPTED`, and there are no other forward transitions. Invalid signatures/payloads, amount mismatches, non-pending payments, non-PLACED orders, and duplicate event IDs do not accept an order; the transaction rolls back both record changes on failure. Payment status remains separately visible and is never inferred from order status.
 
-Cancellation behavior: no cancellation endpoint or cancellation transition is currently implemented. `CANCELLED` exists in the enum but cannot be set through the order status endpoint. Orders therefore remain in their current state; payment failure/refund handling and cancellation/refund policy require a future explicit flow.
+Cancellation behavior: the owning customer can cancel only while the order is `PLACED` and payment is `PENDING`. The payment and order are updated in one database transaction, so a payment webhook racing with cancellation cannot leave only one record changed. Later cancellation and refund behavior is not supported.
 | M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
 | M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, PostgreSQL capacity trigger, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Application dispatch worker was not verified live. |
 | M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is PICKED_UP; estimate uses fixed speed and buffer. |

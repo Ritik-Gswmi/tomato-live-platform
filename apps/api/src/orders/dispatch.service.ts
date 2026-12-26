@@ -183,6 +183,18 @@ export class DispatchService implements OnModuleInit {
     }
     const assigned = await this.prisma.riderAssignment.findFirst({ where: { orderId: current.orderId, isActive: true } });
     if (assigned) throw new ConflictException('Order has already been assigned');
+    const [order, rider] = await Promise.all([
+      this.prisma.order.findUnique({ where: { id: current.orderId }, select: { status: true } }),
+      this.prisma.rider.findUnique({ where: { id: riderId }, select: { availability: true, activeAssignmentCount: true, carryingCapacity: true } }),
+    ]);
+    if (order?.status === OrderStatus.READY && rider
+      && (rider.availability !== RiderAvailability.AVAILABLE || rider.activeAssignmentCount >= rider.carryingCapacity)) {
+      const rejected = await this.prisma.riderOffer.updateMany({
+        where: { id: offerId, riderId, status: RiderOfferStatus.PENDING, expiresAt: { gt: new Date() } },
+        data: { status: RiderOfferStatus.REJECTED, respondedAt: new Date() },
+      });
+      if (rejected.count === 1) await this.queue.enqueue(current.orderId);
+    }
     throw new ConflictException('Rider has no available capacity or the order is no longer ready');
   }
 }

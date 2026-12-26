@@ -243,6 +243,7 @@ async function main() {
   const acceptErrors: string[] = [];
   const riderAssignments = new Map<string, number>();
   const accepting = new Set<string>();
+  const attemptedOffers = new Set<string>();
   const riderById = new Map(actors.riders.map((rider) => [rider.id, rider]));
   const deadline = wallStart + defaults.durationMs;
   while ((accepted.size < created.length || !dispatchRequestsComplete) && Date.now() < deadline) {
@@ -257,9 +258,10 @@ async function main() {
       select: { id: true, orderId: true, riderId: true },
     });
     await pool(offers, defaults.concurrency, async (offer) => {
-      if (accepted.has(offer.orderId) || accepting.has(offer.orderId)) return;
+      if (accepted.has(offer.orderId) || accepting.has(offer.orderId) || attemptedOffers.has(offer.id)) return;
       const rider = riderById.get(offer.riderId);
       if (!rider) return;
+      attemptedOffers.add(offer.id);
       accepting.add(offer.orderId);
       try {
         if (deadlineController!.signal.aborted) return;

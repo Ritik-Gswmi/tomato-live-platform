@@ -33,6 +33,7 @@ describe('public API contracts', () => {
     expect(doc.paths).toHaveProperty('/api/riders/{id}/offers.get');
     expect(doc.paths).toHaveProperty('/api/payments/webhook.post');
     expect(doc.paths).toHaveProperty('/api/orders/{id}/track.get');
+    expect(doc.paths).toHaveProperty('/api/orders/{id}/cancel.post');
     await app.close();
   });
 
@@ -46,11 +47,11 @@ describe('public API contracts', () => {
   });
 
   it('preserves the tracking snapshot response shape', async () => {
-    const order = { id: 'order-1', status: OrderStatus.PICKED_UP, customer: { userId: 'customer-1' }, restaurant: { id: 'restaurant-1', name: 'Shop', address: 'Address' }, assignments: [{ riderId: 'rider-1' }] };
+    const order = { id: 'order-1', status: OrderStatus.PICKED_UP, customer: { userId: 'customer-1' }, restaurant: { id: 'restaurant-1', name: 'Shop', address: 'Address' }, assignments: [{ riderId: 'rider-1' }], deliveryLatitude: 12.8, deliveryLongitude: 77.5 };
     const service = new TrackingService({ order: { findUnique: jest.fn().mockResolvedValue(order) } } as any, { get: jest.fn().mockResolvedValue({ latitude: 12.9, longitude: 77.6 }) } as any);
     await expect(service.snapshot({ sub: 'customer-1', role: 'CUSTOMER', email: 'c@example.com' }, 'order-1')).resolves.toEqual({
       orderId: 'order-1', status: OrderStatus.PICKED_UP, riderId: 'rider-1', location: { latitude: 12.9, longitude: 77.6 },
-      etaMinutes: expect.any(Number), restaurant: { id: 'restaurant-1', name: 'Shop', address: 'Address' },
+      etaMinutes: expect.any(Number), deliveryDestination: { latitude: 12.8, longitude: 77.5 }, restaurant: { id: 'restaurant-1', name: 'Shop', address: 'Address' },
     });
   });
 });

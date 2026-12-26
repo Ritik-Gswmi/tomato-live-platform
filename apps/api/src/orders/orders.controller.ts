@@ -15,4 +15,6 @@ export class OrdersController {
   create(@CurrentUser() user: AuthUser, @Headers('idempotency-key') key: string | undefined, @Body() dto: CreateOrderDto) { return this.orders.create(user, key, dto); }
   @Post(':id/status') @ApiOperation({ summary: 'Advance order status through an authorized restaurant or rider action' })
   updateStatus(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateOrderStatusDto) { return this.orders.updateStatus(user, id, dto.status); }
+  @Post(':id/cancel') @ApiOperation({ summary: 'Cancel an unpaid order while it is still placed' })
+  cancel(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) { return this.orders.cancel(user, id); }
 }

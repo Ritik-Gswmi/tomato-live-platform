@@ -22,6 +22,8 @@ describe('Orders HTTP integration', () => {
     status = data.status;
     return { id: '10000000-0000-4000-8000-000000000002', status, items: [] };
   });
+  const paymentUpdateMany = jest.fn(async () => ({ count: 1 }));
+  const ownedOrder = jest.fn(async () => ({ id: '10000000-0000-4000-8000-000000000002', customerId: 'customer-1', status, restaurant, items: [] }));
   let prisma: PrismaService;
   prisma = {
     customer: { findUnique: jest.fn(async () => ({ id: 'customer-1' })) },
@@ -33,6 +35,7 @@ describe('Orders HTTP integration', () => {
       update: orderUpdate,
       updateMany: jest.fn(async ({ data }: { data: { status: OrderStatus } }) => { status = data.status; return { count: 1 }; }),
     },
+    payment: { updateMany: paymentUpdateMany },
     rider: { findUnique: jest.fn(async () => ({ id: 'rider-1' })) },
     riderAssignment: { findFirst: riderAssignmentFindFirst },
     $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
@@ -44,7 +47,7 @@ describe('Orders HTTP integration', () => {
       controllers: [OrdersController], providers: [OrdersService, JwtAuthGuard,
         { provide: PrismaService, useValue: prisma },
         { provide: DispatchQueueService, useValue: { enqueue: jest.fn(async (id: string) => { enqueued.push(id); }) } },
-        { provide: TrackingService, useValue: { ownedOrder: jest.fn(), snapshot: jest.fn() } },
+        { provide: TrackingService, useValue: { ownedOrder, snapshot: jest.fn() } },
         { provide: TrackingGateway, useValue: { emitOrderEvent: jest.fn() } },
       ],
     }).compile();
@@ -58,6 +61,9 @@ describe('Orders HTTP integration', () => {
 
   async function call(token: string, next: string) {
     return fetch(`${await app.getUrl()}/api/orders/10000000-0000-4000-8000-000000000002/status`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ status: next }) });
+  }
+  async function cancel(tokenValue: string) {
+    return fetch(`${await app.getUrl()}/api/orders/10000000-0000-4000-8000-000000000002/cancel`, { method: 'POST', headers: { authorization: `Bearer ${tokenValue}` } });
   }
   function token(sub: string, role: UserRole) { return jwt.sign({ sub, email: `${role.toLowerCase()}@example.com`, role }); }
 
@@ -96,5 +102,29 @@ describe('Orders HTTP integration', () => {
     const response = await call(token(restaurant.userId, UserRole.RESTAURANT), OrderStatus.READY);
     expect(response.status).toBe(409);
     expect(enqueued).toEqual([]);
+  });
+
+  it('lets the owning customer cancel an unpaid placed order', async () => {
+    const response = await cancel(token('customer-user', UserRole.CUSTOMER));
+    expect(response.status).toBe(201);
+    expect(status).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('does not let non-customers cancel orders', async () => {
+    const response = await cancel(token(restaurant.userId, UserRole.RESTAURANT));
+    expect(response.status).toBe(403);
+  });
+
+  it('rejects cancellation after the order has left PLACED', async () => {
+    status = OrderStatus.ACCEPTED;
+    const response = await cancel(token('customer-user', UserRole.CUSTOMER));
+    expect(response.status).toBe(409);
+  });
+
+  it('rejects cancellation when payment is no longer pending', async () => {
+    paymentUpdateMany.mockResolvedValueOnce({ count: 0 });
+    const response = await cancel(token('customer-user', UserRole.CUSTOMER));
+    expect(response.status).toBe(409);
+    expect(status).toBe(OrderStatus.PLACED);
   });
 });
