@@ -1,4 +1,4 @@
-# Tomato Live
+# Tomato Live Platform
 
 Tomato Live is a food delivery order, dispatch, payment webhook, and live tracking platform. The repository is an npm workspace monorepo with a NestJS API and a React/Vite customer web app. This is an engineering audit snapshot; statuses below describe the code and checks currently present, not a production deployment certification.
 
@@ -70,6 +70,18 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 
 The WebSocket namespace is `/tracking` on the API origin. Authenticate in Socket.IO handshake `auth: { token }` or bearer header. `tracking:subscribe` body `{ orderId }` is customer-owner checked and acknowledges the current snapshot; `tracking:unsubscribe` body `{ orderId }` leaves the room. Events: `tracking:location` carries rider coordinates and a recalculated customer-destination ETA after pickup; `order:status` carries status changes. Clients must resubscribe after reconnect.
 
+### Provisioning restaurant, rider, and admin accounts
+
+Registration creates customer accounts only. Provision staff with the one-shot CLI from the repository root; it hashes the supplied password, refuses to overwrite an existing account, and prints no password:
+
+```sh
+STAFF_EMAIL=ops@example.com STAFF_PASSWORD='use-a-unique-password-of-at-least-12-chars' STAFF_ROLE=ADMIN npm run provision:staff --workspace @tomato-live/api
+```
+
+For `RESTAURANT`, also set `STAFF_NAME`, `STAFF_ADDRESS`, `STAFF_LATITUDE`, and `STAFF_LONGITUDE`. For `RIDER`, optionally set `STAFF_RIDER_CAPACITY` (default `2`). Run this only in a trusted environment with `DATABASE_URL` configured.
+
+Before deploying this revision, apply the additive dispatch outbox migration with `npx prisma migrate deploy --schema apps/api/prisma/schema.prisma`. The API publishes committed outbox rows to BullMQ and retries unpublished rows on its one-second poll.
+
 ## Verification results
 
 ```sh
@@ -101,7 +113,7 @@ No usable test login credentials are currently provided. `prisma/seed.ts` create
 
 | Requirement | Status | Evidence / limitation |
 | --- | --- | --- |
-| M1 Authentication and roles | Partially complete | JWT auth, bcrypt registration/login, role/ownership checks exist. No admin provisioning workflow; seeded accounts are unusable. |
+| M1 Authentication and roles | Implemented with operator provisioning | JWT auth, bcrypt registration/login, role/ownership checks, and a one-shot staff provisioning command exist. Seeded accounts still use placeholders and are not login-ready; provision real staff accounts with the documented command. |
 | M2 Order state machine and idempotency | Implemented | Conditional status updates, customer/key uniqueness, and request-body matching exist. Reusing a key for a different normalized order request returns `409`. Owning customers can cancel only while an order is `PLACED` and its payment is `PENDING`. |
 
 ### Order and payment transitions
@@ -109,8 +121,8 @@ No usable test login credentials are currently provided. `prisma/seed.ts` create
 Order and payment statuses are independent. Order creation atomically creates `order=PLACED` and `payment=PENDING`. A verified, fresh, correctly signed `payment.succeeded` webhook with a matching order ID and exact amount atomically changes `payment=PENDING → SUCCEEDED` and `order=PLACED → ACCEPTED`. Only then may the restaurant advance `ACCEPTED → READY`; an assigned rider advances `READY → PICKED_UP → DELIVERED`. The status endpoint cannot set `ACCEPTED`, and there are no other forward transitions. Invalid signatures/payloads, amount mismatches, non-pending payments, non-PLACED orders, and duplicate event IDs do not accept an order; the transaction rolls back both record changes on failure. Payment status remains separately visible and is never inferred from order status.
 
 Cancellation behavior: the owning customer can cancel only while the order is `PLACED` and payment is `PENDING`. The payment and order are updated in one database transaction, so a payment webhook racing with cancellation cannot leave only one record changed. Later cancellation and refund behavior is not supported.
-| M3 Rider locations and offline detection | Partially complete | Redis GEO plus 60-second last-seen expiry filters stale locations. No explicit offline transition or periodic reconciler; availability can remain `AVAILABLE`. |
-| M4 Asynchronous dispatch and concurrency safety | Partially complete | BullMQ producer/worker, expiring offers, DB row locks, PostgreSQL capacity trigger, unique active-order index. READY commit and queue enqueue are not atomic; a Redis outage after status commit can strand dispatch. Application dispatch worker was not verified live. |
+| M3 Rider locations and offline detection | Implemented | Redis GEO and 60-second last-seen expiry drive a five-second sweep that marks silent available or busy riders `OFFLINE`; a fresh rider ping brings an offline rider back online. |
+| M4 Asynchronous dispatch and concurrency safety | Implemented with durable enqueue | BullMQ worker, expiring offers, DB row locks, capacity trigger, unique active-order index, and a transactional PostgreSQL outbox. A Redis outage leaves the outbox row unpublished for retry. Live worker behavior still needs deployment verification. |
 | M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is PICKED_UP; estimate uses fixed speed and buffer. |
 | M6 Payment webhook verification and idempotency | Implemented for the mock provider | Raw-body HMAC, timestamp tolerance, timing-safe comparison, event-ID idempotency, and transactional payment/order transition. `PAYMENT_WEBHOOK_SECRET` is required from deployment configuration; no code fallback. |
 | M7 AI support and delay classification | Implemented with grounded deterministic output | Customer support requires order/location/ETA/delay tool calls when the model is configured; the returned facts and answer are composed from application data. Admins can read live delay classifications from `/api/support/orders/:id/delay`. |
