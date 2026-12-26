@@ -1,6 +1,8 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Queue, Worker } from 'bullmq';
 import { randomUUID } from 'node:crypto';
+import { PrismaService } from '../prisma/prisma.service';
 
 function describeRedisError(error: Error): string {
   const details = error as NodeJS.ErrnoException & { address?: string; port?: number };
@@ -14,11 +16,13 @@ export class DispatchQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DispatchQueueService.name);
   private readonly queue: Queue;
   private readonly worker: Worker;
+  private outboxTimer?: ReturnType<typeof setInterval>;
+  private publishingOutbox = false;
   private processor?: (orderId: string) => Promise<void>;
   private readonly processorReady: Promise<void>;
   private resolveProcessorReady!: () => void;
 
-  constructor() {
+  constructor(private readonly prisma: PrismaService) {
     this.processorReady = new Promise<void>((resolve) => {
       this.resolveProcessorReady = resolve;
     });
@@ -48,6 +52,11 @@ export class DispatchQueueService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     await this.worker.waitUntilReady();
     this.logger.log('Dispatch worker connected to Redis');
+    await this.publishOutbox().catch((error: unknown) => this.logger.error(`Dispatch outbox publish failed: ${String(error)}`));
+    this.outboxTimer = setInterval(() => {
+      void this.publishOutbox().catch((error: unknown) => this.logger.error(`Dispatch outbox publish failed: ${String(error)}`));
+    }, 1_000);
+    this.outboxTimer.unref?.();
   }
 
   setProcessor(processor: (orderId: string) => Promise<void>): void {
@@ -73,5 +82,41 @@ export class DispatchQueueService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async onModuleDestroy(): Promise<void> { await Promise.all([this.worker.close(), this.queue.close()]); }
+  private async publishOutbox(): Promise<void> {
+    if (this.publishingOutbox) return;
+    this.publishingOutbox = true;
+    try {
+      const pending = await this.prisma.$queryRaw<Array<{ id: string; orderId: string }>>`
+        SELECT id::text AS id, order_id::text AS "orderId"
+        FROM dispatch_outbox
+        WHERE published_at IS NULL
+        ORDER BY created_at ASC
+        LIMIT 100
+      `;
+      if (!pending.length) return;
+      await this.queue.addBulk(pending.map((row) => ({
+        name: 'dispatch-ready-order',
+        data: { orderId: row.orderId },
+        opts: {
+          jobId: `dispatch-outbox-${row.id}`,
+          attempts: 5,
+          backoff: { type: 'exponential' as const, delay: 1_000 },
+          removeOnComplete: 1_000,
+          removeOnFail: 5_000,
+        },
+      })));
+      await this.prisma.$executeRaw`
+        UPDATE dispatch_outbox SET published_at = NOW()
+        WHERE id IN (${Prisma.join(pending.map(({ id }) => Prisma.sql`${id}::uuid`))})
+          AND published_at IS NULL
+      `;
+    } finally {
+      this.publishingOutbox = false;
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.outboxTimer) clearInterval(this.outboxTimer);
+    await Promise.all([this.worker.close(), this.queue.close()]);
+  }
 }

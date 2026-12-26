@@ -1,15 +1,15 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { OrderStatus, PaymentStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../auth/auth-user.interface';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { DispatchQueueService } from './dispatch-queue.service';
 import { TrackingGateway } from './tracking.gateway';
 import { TrackingService } from './tracking.service';
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService, private readonly dispatch: DispatchQueueService, private readonly tracking: TrackingService, private readonly gateway: TrackingGateway) {}
+  constructor(private readonly prisma: PrismaService, private readonly tracking: TrackingService, private readonly gateway: TrackingGateway) {}
 
   async get(user: AuthUser, orderId: string) {
     const order = await this.tracking.ownedOrder(user, orderId);
@@ -117,10 +117,16 @@ export class OrdersService {
     if (transitions[order.status] !== target) throw new ConflictException(`Illegal order transition: ${order.status} to ${target}`);
     let updated;
     try {
-      updated = await this.prisma.order.update({
-        where: { id: orderId, status: order.status },
-        data: { status: target },
-        include: { items: true },
+      updated = await this.prisma.$transaction(async (tx) => {
+        const changedOrder = await tx.order.update({
+          where: { id: orderId, status: order.status },
+          data: { status: target },
+          include: { items: true },
+        });
+        if (target === OrderStatus.READY) {
+          await tx.$executeRaw`INSERT INTO dispatch_outbox (id, order_id) VALUES (${randomUUID()}::uuid, ${orderId}::uuid)`;
+        }
+        return changedOrder;
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -128,7 +134,6 @@ export class OrdersService {
       }
       throw error;
     }
-    if (target === OrderStatus.READY) await this.dispatch.enqueue(orderId);
     this.gateway.emitOrderEvent(orderId, 'order:status', { orderId, status: target, updatedAt: updated.updatedAt });
     return updated;
   }

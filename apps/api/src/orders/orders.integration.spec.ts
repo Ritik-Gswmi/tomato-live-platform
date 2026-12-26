@@ -23,6 +23,7 @@ describe('Orders HTTP integration', () => {
     return { id: '10000000-0000-4000-8000-000000000002', status, items: [] };
   });
   const paymentUpdateMany = jest.fn(async () => ({ count: 1 }));
+  const outboxInsert = jest.fn(async () => 1);
   const ownedOrder = jest.fn(async () => ({ id: '10000000-0000-4000-8000-000000000002', customerId: 'customer-1', status, restaurant, items: [] }));
   let prisma: PrismaService;
   prisma = {
@@ -36,6 +37,7 @@ describe('Orders HTTP integration', () => {
       updateMany: jest.fn(async ({ data }: { data: { status: OrderStatus } }) => { status = data.status; return { count: 1 }; }),
     },
     payment: { updateMany: paymentUpdateMany },
+    $executeRaw: outboxInsert,
     rider: { findUnique: jest.fn(async () => ({ id: 'rider-1' })) },
     riderAssignment: { findFirst: riderAssignmentFindFirst },
     $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
@@ -78,7 +80,8 @@ describe('Orders HTTP integration', () => {
     status = OrderStatus.ACCEPTED;
     const restaurantToken = token(restaurant.userId, UserRole.RESTAURANT);
     expect((await call(restaurantToken, OrderStatus.READY)).status).toBe(201);
-    expect(enqueued).toEqual(['10000000-0000-4000-8000-000000000002']);
+    expect(outboxInsert).toHaveBeenCalledTimes(1);
+    expect(enqueued).toEqual([]);
   });
 
   it('rejects illegal transitions, other restaurant owners, and unassigned riders', async () => {

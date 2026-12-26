@@ -14,7 +14,7 @@ describe('OrdersService idempotency', () => {
       customer: { findUnique: jest.fn().mockResolvedValue({ id: 'customer-1' }) },
       order: { findUnique: jest.fn().mockResolvedValue(existing) },
     };
-    return new OrdersService(prisma, {} as any, {} as any, {} as any);
+    return new OrdersService(prisma, {} as any, {} as any);
   }
 
   it('returns the original order when a repeated key has the same normalized request', async () => {
