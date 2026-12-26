@@ -9,8 +9,10 @@ import { RidersModule } from './riders/riders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { SupportModule } from './support/support.module';
 import { EvaluationModule } from './evaluation/evaluation.module';
+import { RootController } from './root.controller';
 
 @Module({
+  controllers: [RootController],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
