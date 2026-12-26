@@ -19,6 +19,13 @@ describe('RiderLocationStore', () => {
     expect(redis.call).toHaveBeenCalledWith('GEOSEARCH', RIDER_GEO_KEY, 'FROMLONLAT', 77.59, 12.97, 'BYRADIUS', 5, 'km', 'WITHDIST');
   });
 
+  it('checks rider presence in Redis in bounded batches', async () => {
+    const redis = { mget: jest.fn().mockResolvedValue(['seen', null, 'seen']) } as any;
+    const store = new RiderLocationStore(redis);
+    await expect(store.freshRiderIds(['r-1', 'r-2', 'r-3'])).resolves.toEqual(new Set(['r-1', 'r-3']));
+    expect(redis.mget).toHaveBeenCalledWith('rider:last-seen:r-1', 'rider:last-seen:r-2', 'rider:last-seen:r-3');
+  });
+
   it('reports a Redis outage as a service unavailable response', async () => {
     const pipeline = { geoadd: jest.fn(), set: jest.fn(), exec: jest.fn().mockRejectedValue(new Error('down')) };
     const store = new RiderLocationStore({ multi: () => pipeline } as any);

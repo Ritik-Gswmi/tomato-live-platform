@@ -31,6 +31,21 @@ export class RiderLocationStore {
     } catch (error) { this.logger.warn(`Could not read rider location: ${String(error)}`); throw new ServiceUnavailableException('Location service is temporarily unavailable'); }
   }
 
+  async freshRiderIds(riderIds: string[]): Promise<Set<string>> {
+    const fresh = new Set<string>();
+    try {
+      for (let offset = 0; offset < riderIds.length; offset += 500) {
+        const batch = riderIds.slice(offset, offset + 500);
+        const seen = await this.redis.mget(...batch.map((id) => `${LAST_SEEN_PREFIX}${id}`));
+        batch.forEach((id, index) => { if (seen[index]) fresh.add(id); });
+      }
+      return fresh;
+    } catch (error) {
+      this.logger.warn(`Could not check rider presence: ${String(error)}`);
+      throw new ServiceUnavailableException('Location service is temporarily unavailable');
+    }
+  }
+
   async nearby(latitude: number, longitude: number, radiusKm: number): Promise<Array<{ id: string; distanceKm: number }>> {
     try {
       const rows = await this.redis.call('GEOSEARCH', RIDER_GEO_KEY, 'FROMLONLAT', longitude, latitude, 'BYRADIUS', radiusKm, 'km', 'WITHDIST') as string[][];

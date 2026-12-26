@@ -53,11 +53,17 @@ export class RidersService {
 
   async updateLocation(user: AuthUser, riderId: string, latitude: number, longitude: number) {
     if (user.role !== UserRole.RIDER) throw new ForbiddenException('Only riders can update rider locations');
-    const rider = await this.prisma.rider.findUnique({ where: { id: riderId }, select: { id: true, userId: true } });
+    const rider = await this.prisma.rider.findUnique({ where: { id: riderId }, select: { id: true, userId: true, availability: true } });
     if (!rider) throw new NotFoundException('Rider not found');
     if (rider.userId !== user.sub) throw new ForbiddenException('Riders can only update their own location');
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new BadRequestException('Invalid coordinates');
     await this.locations.update(riderId, latitude, longitude);
+    if (rider.availability === RiderAvailability.OFFLINE) {
+      await this.prisma.rider.updateMany({
+        where: { id: riderId, userId: user.sub, availability: RiderAvailability.OFFLINE },
+        data: { availability: RiderAvailability.AVAILABLE },
+      });
+    }
     await this.tracking.riderLocationUpdated(riderId, latitude, longitude, (orderId, event, payload) => this.gateway.emitOrderEvent(orderId, event, payload));
     return { riderId, latitude, longitude, lastSeen: new Date().toISOString() };
   }
