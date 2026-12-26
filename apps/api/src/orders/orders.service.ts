@@ -107,12 +107,14 @@ export class OrdersService {
       [OrderStatus.PICKED_UP]: OrderStatus.DELIVERED,
     };
     const restaurantStep = order.status === OrderStatus.ACCEPTED;
+    let riderId: string | undefined;
     if (restaurantStep) {
       if (user.role !== UserRole.RESTAURANT || order.restaurant.userId !== user.sub) throw new ForbiddenException('Only this order’s restaurant can update its preparation status');
     } else {
       if (user.role !== UserRole.RIDER) throw new ForbiddenException('Only an assigned rider can update delivery status');
       const rider = await this.prisma.rider.findUnique({ where: { userId: user.sub }, select: { id: true } });
       if (!rider || !(await this.prisma.riderAssignment.findFirst({ where: { orderId, riderId: rider.id, isActive: true } }))) throw new ForbiddenException('Only an assigned rider can update delivery status');
+      riderId = rider.id;
     }
     if (transitions[order.status] !== target) throw new ConflictException(`Illegal order transition: ${order.status} to ${target}`);
     let updated;
@@ -125,6 +127,13 @@ export class OrdersService {
         });
         if (target === OrderStatus.READY) {
           await tx.$executeRaw`INSERT INTO dispatch_outbox (id, order_id) VALUES (${randomUUID()}::uuid, ${orderId}::uuid)`;
+        }
+        if (target === OrderStatus.DELIVERED && riderId) {
+          const released = await tx.riderAssignment.updateMany({
+            where: { orderId, riderId, isActive: true },
+            data: { isActive: false, releasedAt: new Date() },
+          });
+          if (released.count !== 1) throw new ConflictException('Active rider assignment changed; reload and retry');
         }
         return changedOrder;
       });
