@@ -16,7 +16,10 @@ describe('Evaluation HTTP integration', () => {
       const id = `user-${Math.random()}`;
       return { id, email: 'generated@example.invalid', role: data.role, rider: data.role === 'RIDER' ? { id: 'rider-id', carryingCapacity: 2 } : null, restaurant: data.role === 'RESTAURANT' ? { id: 'restaurant-id' } : null, customer: data.role === 'CUSTOMER' ? { id: 'customer-id' } : null };
     }) },
-    rider: { findUnique: jest.fn(async () => ({ id: 'rider-id', userId: 'user-id' })) },
+    rider: {
+      findUnique: jest.fn(async () => ({ id: 'rider-id', userId: 'user-id' })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
   } as unknown as PrismaService;
 
   beforeAll(async () => {
@@ -52,6 +55,10 @@ describe('Evaluation HTTP integration', () => {
     expect(body.riders[0]).toEqual({ id: 'rider-id', token: expect.any(String), capacity: 2 });
     expect(body.restaurants[0]).toEqual({ id: expect.any(String), token: expect.any(String) });
     expect(body.customers[0]).toEqual({ id: expect.any(String), token: expect.any(String) });
+    expect(prisma.rider.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['rider-id'] }, availability: 'OFFLINE' },
+      data: { availability: 'AVAILABLE' },
+    });
     const bad = await fetch(`${await app.getUrl()}/api/eval/actors`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ riders: 0, restaurants: 1, customers: 1, near: { lat: 100, lng: 75 }, rider_capacity: 2 }) });
     expect(bad.status).toBe(400);
   });

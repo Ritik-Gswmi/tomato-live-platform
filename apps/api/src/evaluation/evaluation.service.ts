@@ -35,13 +35,19 @@ export class EvaluationService {
       const lng = dto.near.lng + (Math.floor(i / 5) - 1) * 0.001;
       return this.locations.update(rider.id, lat, lng);
     }));
+    if (riders.length) {
+      await this.prisma.rider.updateMany({
+        where: { id: { in: riders.map(({ id }) => id) }, availability: RiderAvailability.OFFLINE },
+        data: { availability: RiderAvailability.AVAILABLE },
+      });
+    }
     return { riders, restaurants, customers };
   }
 
   private async createActor(role: UserRole, index: number, capacity?: number) {
     const email = `eval-${role.toLowerCase()}-${randomBytes(12).toString('hex')}@india-ai-open.invalid`;
     const user = await this.prisma.user.create({ data: { email, role, passwordHash: randomBytes(48).toString('hex'),
-      ...(role === UserRole.RIDER ? { rider: { create: { carryingCapacity: capacity, availability: RiderAvailability.AVAILABLE } } } : {}),
+      ...(role === UserRole.RIDER ? { rider: { create: { carryingCapacity: capacity, availability: RiderAvailability.OFFLINE } } } : {}),
       ...(role === UserRole.RESTAURANT ? { restaurant: { create: { name: `Evaluation Restaurant ${index + 1}`, address: 'Indore, Madhya Pradesh', latitude: 22.7196, longitude: 75.8577 } } } : {}),
       ...(role === UserRole.CUSTOMER ? { customer: { create: { name: `Evaluation Customer ${index + 1}` } } } : {}),
     }, select: { id: true, email: true, role: true, rider: { select: { id: true, carryingCapacity: true } }, restaurant: { select: { id: true } }, customer: { select: { id: true } } } });
