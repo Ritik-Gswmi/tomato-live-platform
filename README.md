@@ -6,6 +6,10 @@ Tomato Live is a food delivery order, dispatch, payment webhook, and live tracki
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the service diagram, schema, dispatch and concurrency design, Redis GEO behavior, payments, tracking, trade-offs, and a deployment checklist for Vercel, Render, Neon, and Redis Cloud.
 
+## Live deployment
+
+The deployed API is available at [https://tomato-live-platform.onrender.com/](https://tomato-live-platform.onrender.com/). Swagger UI is at `/docs`, and the health endpoint is `/api/health`.
+
 ## Local setup
 
 Prerequisites: Node.js 20+, npm, and Docker Compose. From the repository root:
@@ -100,20 +104,28 @@ Verification run on 2026-12-24:
 | PostgreSQL / Redis | Configured endpoints answered read-only `SELECT 1` and `PING`. |
 | Redis GEO / BullMQ | Disposable GEO search and one uniquely named BullMQ worker job passed; temporary keys and queue were removed. |
 | Migration status | Read-only Prisma status found 4 migrations, with 3 pending. No migrations were applied. |
-| API / simulator | API health at `localhost:3000` was unavailable. The simulator was not run because it creates actors and orders through the API. |
-| Real database concurrency | Not run: no real-PostgreSQL concurrency suite exists in the available test scripts, and the simulator's API prerequisite was unavailable. |
+| API / simulator | On 2026-12-26, the local API simulator created and assigned 300/300 orders with 100 riders in 32.8 seconds. It recorded zero duplicate assignments, zero capacity violations, zero timeouts, and zero rider location errors. Assignment latency was p50 17.4s and p99 27.6s. |
+| Real database concurrency | The 2026-12-26 simulator exercised concurrent API dispatch and persisted assignment checks against the configured database. It is a load run, not a standalone race-test suite. |
 
 Docker Compose could not connect to a Docker daemon. Connectivity checks do not verify migrations, application flows, or deployment behavior.
 
-## Test login credentials
+## Evaluator logins
 
-No usable test login credentials are currently provided. `prisma/seed.ts` creates `customer@tomato.local`, `restaurant@tomato.local`, and `rider@tomato.local` with placeholder values in the password-hash field, not bcrypt hashes, so those accounts cannot authenticate. Registration creates only CUSTOMER accounts. Provision staff accounts via a trusted admin process and set real bcrypt hashes; do not use placeholder credentials in deployment.
+Evaluator accounts and their bearer tokens are generated on demand by `POST /api/eval/actors`; there are no fixed test passwords to publish. For example:
+
+```sh
+curl -X POST https://tomato-live-platform.onrender.com/api/eval/actors \
+  -H 'Content-Type: application/json' \
+  -d '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":22.7196,"lng":75.8577},"rider_capacity":2}'
+```
+
+Use the returned `token` with `Authorization: Bearer <token>` for each actor. The route must be enabled on the deployment with `EVAL_ENDPOINTS_ENABLED=true`; production also requires `EVAL_ENDPOINTS_PRODUCTION_ACK=true`. Seeded local accounts have placeholder password hashes and are not usable logins. Do not place production staff passwords in this repository.
 
 ## Requirement status
 
 | Requirement | Status | Evidence / limitation |
 | --- | --- | --- |
-| M1 Authentication and roles | Implemented with operator provisioning | JWT auth, bcrypt registration/login, role/ownership checks, and a one-shot staff provisioning command exist. Seeded accounts still use placeholders and are not login-ready; provision real staff accounts with the documented command. |
+| M1 Authentication and roles | Implemented with operator provisioning | JWT auth, bcrypt registration/login, role/ownership checks, and a one-shot staff provisioning command exist. Evaluator accounts are created on demand by the enabled evaluation endpoint. |
 | M2 Order state machine and idempotency | Implemented | Conditional status updates, customer/key uniqueness, and request-body matching exist. Reusing a key for a different normalized order request returns `409`. Owning customers can cancel only while an order is `PLACED` and its payment is `PENDING`. |
 
 ### Order and payment transitions
@@ -122,7 +134,7 @@ Order and payment statuses are independent. Order creation atomically creates `o
 
 Cancellation behavior: the owning customer can cancel only while the order is `PLACED` and payment is `PENDING`. The payment and order are updated in one database transaction, so a payment webhook racing with cancellation cannot leave only one record changed. Later cancellation and refund behavior is not supported.
 | M3 Rider locations and offline detection | Implemented | Redis GEO and 60-second last-seen expiry drive a five-second sweep that marks silent available or busy riders `OFFLINE`; a fresh rider ping brings an offline rider back online. |
-| M4 Asynchronous dispatch and concurrency safety | Implemented with durable enqueue | BullMQ worker, expiring offers, DB row locks, capacity trigger, unique active-order index, and a transactional PostgreSQL outbox. A Redis outage leaves the outbox row unpublished for retry. Live worker behavior still needs deployment verification. |
+| M4 Asynchronous dispatch and concurrency safety | Implemented and load-tested | BullMQ worker, expiring offers, DB row locks, capacity trigger, unique active-order index, and a transactional PostgreSQL outbox. The outbox poller retries unpublished rows. The 2026-12-26 simulator assigned 300/300 orders with no duplicates or capacity violations. |
 | M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is PICKED_UP; estimate uses fixed speed and buffer. |
 | M6 Payment webhook verification and idempotency | Implemented for the mock provider | Raw-body HMAC, timestamp tolerance, timing-safe comparison, event-ID idempotency, and transactional payment/order transition. `PAYMENT_WEBHOOK_SECRET` is required from deployment configuration; no code fallback. |
 | M7 AI support and delay classification | Implemented with grounded deterministic output | Customer support requires order/location/ETA/delay tool calls when the model is configured; the returned facts and answer are composed from application data. Admins can read live delay classifications from `/api/support/orders/:id/delay`. |

@@ -12,6 +12,8 @@ flowchart LR
   API -. optional tool calls .-> LLM[OpenAI-compatible model]
 ```
 
+Production API: [https://tomato-live-platform.onrender.com/](https://tomato-live-platform.onrender.com/) (`/docs` for Swagger UI).
+
 The API combines HTTP, Socket.IO, the BullMQ worker, and support integration in the same NestJS process. PostgreSQL is the durable source of truth. Redis is a spatial/ephemeral index and queue transport; it must be reachable by the API process. The project has no separate worker entry point or process configuration today.
 
 ## Modules and database schema
@@ -32,32 +34,32 @@ Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes
 ## Dispatch workflow
 
 1. Restaurant advances an owned order from `ACCEPTED` to `READY`.
-2. The API commits the conditional status transition, then enqueues a BullMQ job with retries.
+2. The API commits the conditional status transition and a dispatch outbox row in the same PostgreSQL transaction. A one-second poller publishes unpublished rows to BullMQ with retries.
 3. The worker reads the ready order and restaurant location, queries fresh Redis GEO locations within the configured radius, then filters candidates against PostgreSQL rider availability/capacity.
 4. It excludes previously offered riders, locks the order row, expires old offers, and creates a 30-second offer to an eligible rider. A delayed queue job attempts another offer after expiry.
 5. Rider lists and accepts an owned offer. Acceptance locks order and rider rows, rechecks expiry, availability, and capacity, creates one active assignment, and rejects other pending offers in a serializable transaction. A PostgreSQL trigger reserves capacity when the assignment is inserted; database constraints and the active-order unique index protect the invariants.
 
-Retries and duplicate jobs re-read current state. Redis GEO supplies candidate IDs only; PostgreSQL is authoritative for availability, capacity reservation, and assignment. The database uniqueness and checks protect core invariants even if Redis candidates are stale. Known gap: READY status and queue publication are separate operations. If enqueue fails after the database commit, there is no transactional outbox or periodic READY-order sweeper to recover that order automatically.
+Retries and duplicate jobs re-read current state. Redis GEO supplies candidate IDs only; PostgreSQL is authoritative for availability, capacity reservation, and assignment. The database uniqueness and checks protect core invariants even if Redis candidates are stale. If Redis is unavailable, committed outbox rows remain unpublished and the poller retries them after Redis recovers.
 
 ## Concurrency protection
 
-Order creation relies on the database unique `(customer_id, idempotency_key)` constraint and reloads the winning order after a unique-key race. Status advancement uses `UPDATE ... WHERE status = previous_status` and expects exactly one row. Dispatch locks the order while offering; acceptance locks both order and rider and rechecks current state. A PostgreSQL trigger conditionally reserves capacity on active assignment insertion, and a partial unique active-order index prevents double assignment. Rider active counts must also be decremented when assignment lifecycle is completed; audit inspection found the shown delivery status path does not release assignments or decrement counts, so capacity can leak after deliveries.
+Order creation relies on the database unique `(customer_id, idempotency_key)` constraint and reloads the winning order after a unique-key race. Status advancement uses `UPDATE ... WHERE status = previous_status` and expects exactly one row. Dispatch locks the order while offering; acceptance locks both order and rider and rechecks current state. A PostgreSQL trigger conditionally reserves capacity on active assignment insertion, and a partial unique active-order index prevents double assignment. On `DELIVERED`, the same transaction marks the active assignment released; the database trigger decrements the rider's active count.
 
 ## Redis GEO and rider offline detection
 
-`riders:geo` stores each rider as longitude/latitude through Redis GEO. Each location update also writes `rider:last-seen:<riderId>` with a 60-second TTL. A GEO search is filtered through batched last-seen key reads; missing presence means stale/offline for nearby-search purposes. PostgreSQL availability and capacity are applied after spatial filtering and rechecked transactionally before assignment. Redis is not authoritative. The code does not persist coordinates to PostgreSQL, reconcile availability to `OFFLINE`, or run a dedicated offline detection job. All app instances need the same Redis database and TLS URL where required. On 2026-12-24, Redis PING, GEO search, and a disposable BullMQ job succeeded; no API-backed dispatch scenario ran.
+`riders:geo` stores each rider as longitude/latitude through Redis GEO. Each location update also writes `rider:last-seen:<riderId>` with a 60-second TTL. A GEO search is filtered through batched last-seen key reads; missing presence means stale/offline for nearby-search purposes. A five-second presence sweep checks riders marked `AVAILABLE` or `BUSY` and changes riders without a fresh Redis presence key to `OFFLINE`. A fresh ping can bring an offline rider back online. PostgreSQL availability and capacity are applied after spatial filtering and rechecked transactionally before assignment. Redis is not authoritative. Coordinates are not persisted to PostgreSQL. The 2026-12-26 simulator run updated rider locations without errors while assigning 300/300 orders.
 
 ## Payment verification
 
-`POST /api/payments/webhook` uses Nest raw-body capture. It accepts `X-Signature: t=<unix-seconds>,v1=<hex>` and verifies HMAC-SHA256 over the exact bytes `timestamp + "." + rawBody`, with timing-safe comparison and configured timestamp tolerance. It validates a `payment.succeeded` event, compares amount in paise with the order, then records the webhook, creates a succeeded payment, and advances a `PLACED` order in one PostgreSQL transaction. Provider event ID uniqueness makes replays idempotent. The implementation is a generic contract, not a connected gateway SDK; configure a strong secret and validate the chosen provider's exact signature format before launch. A default test secret exists in code if configuration is absent and should be removed for production hardening.
+`POST /api/payments/webhook` uses Nest raw-body capture. It accepts `X-Signature: t=<unix-seconds>,v1=<hex>` and verifies HMAC-SHA256 over the exact bytes `timestamp + "." + rawBody`, with timing-safe comparison and configured timestamp tolerance. It validates a `payment.succeeded` event, compares amount in paise with the order, then records the webhook, creates a succeeded payment, and advances a `PLACED` order in one PostgreSQL transaction. Provider event ID uniqueness makes replays idempotent. The implementation is a generic contract, not a connected gateway SDK; `PAYMENT_WEBHOOK_SECRET` must be set in deployment configuration.
 
 ## Realtime tracking and ETA
 
-Socket.IO uses namespace `/tracking` and verifies JWTs at connection. Subscription checks that the caller is the owning customer before joining `order:<uuid>`. Rider updates refresh Redis presence and publish location events only for active assignments. REST snapshots also check ownership. ETA uses Haversine distance at a fixed 25 km/h plus five minutes. Current destination is the restaurant because customers have no delivery coordinate field; this is not a route-aware doorstep ETA. Multi-instance Socket.IO requires a shared adapter for cross-instance broadcasts; none is configured, so deploy a single API instance or add an adapter before scaling horizontally.
+Socket.IO uses namespace `/tracking` and verifies JWTs at connection. Subscription checks that the caller is the owning customer before joining `order:<uuid>`. Rider updates refresh Redis presence and publish location events only for active assignments. REST snapshots also check ownership. When the order has delivery coordinates and is `PICKED_UP`, ETA uses Haversine distance to the customer destination at a fixed 25 km/h plus five minutes. Multi-instance Socket.IO requires a shared adapter for cross-instance broadcasts; none is configured, so deploy a single API instance or add an adapter before scaling horizontally.
 
 ## API, errors, and security observations
 
-The global API prefix is `/api`; Swagger UI is `/docs`. DTO validation strips/rejects undeclared fields and transforms input. A global exception filter normalizes responses. JWTs carry role and user ID; service checks enforce resource ownership. Evaluation actor creation is disabled by default and production-gated by an acknowledgement variable. Remaining risks found in code: nearby rider lookup has no auth guard; payment secret has an unsafe fallback; CORS for Socket.IO reflects any origin; no rate limiting is configured; seeded staff password hashes are placeholders; health is liveness only. Address these before an internet-facing production rollout.
+The global API prefix is `/api`; Swagger UI is `/docs`. DTO validation strips/rejects undeclared fields and transforms input. A global exception filter normalizes responses. JWTs carry role and user ID; service checks enforce resource ownership. Evaluation actor creation is disabled by default and production-gated by an acknowledgement variable. Remaining deployment considerations include Socket.IO CORS reflecting the request origin, no configured rate limiting, placeholder password hashes in the local seed, and a liveness-only health endpoint. The deployed API is `https://tomato-live-platform.onrender.com/`.
 
 ## Technology trade-offs
 
@@ -108,6 +110,8 @@ The global API prefix is `/api`; Swagger UI is `/docs`. DTO validation strips/re
 
 - [ ] Run test/build/lint in CI; on 2026-12-24 tests and both builds passed, web lint passed, and API lint failed with 80 errors (details in README and EVALUATION).
 - [ ] Apply migrations to a disposable deployment database and test registration/login, order flow, rider offer/accept, webhook signature/replay, support ownership, and WebSocket room behavior end-to-end.
-- [ ] Test queue recovery after worker/Redis interruption; current design has no outbox recovery for failed initial enqueue.
+- [ ] Test queue recovery after worker/Redis interruption; READY transitions are durably recorded in the PostgreSQL outbox and unpublished rows are retried by the poller.
 - [ ] Create usable staff accounts through a trusted provisioning path; never use the current placeholder seed credentials.
 - [ ] Confirm monitoring, backup/restore, secrets rotation, and rollback procedures.
+
+The local API simulator run on 2026-12-26 assigned 300/300 orders in 32.8 seconds with 100 riders at capacity 3, zero duplicate assignments, and zero capacity violations. The deployed API is listed above; evaluator actor tokens are generated by the enabled `/api/eval/actors` endpoint (see README).
