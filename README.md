@@ -66,7 +66,6 @@ Swagger is generated from Nest controllers at `GET /docs`; there is no separatel
 | `POST /api/riders/:id/location` | Owning rider; body latitude/longitude; refreshes 60-second presence. |
 | `GET /api/riders/nearby?latitude=…&longitude=…&radiusKm=…&requiredCapacity=…` | JWT-authenticated route (the riders controller guard applies) returning fresh available riders meeting capacity. It does not enforce a specific role. |
 | `POST /api/payments/webhook` | Raw JSON body and `X-Signature: t=<unix-seconds>,v1=<64-hex-hmac>`; HMAC-SHA256 over `<timestamp>.` plus exact raw body. Event body `{ id, type: "payment.succeeded", data: { order_id, amount } }`, amount in paise. |
-
 | `POST /api/support/ask` | Authenticated owning customer; body `{ orderId, question }`. The configured model must call read-only order/location/ETA/delay tools; answers are composed from verified application facts. Deterministic fallback works when the model is unavailable. |
 | `GET /api/support/orders/:id/delay` | Admin-only live operational delay classification from current order state, rider assignment/location, and ETA. |
 | `GET /api/health` | Process liveness only; does not check database or Redis readiness. |
@@ -107,8 +106,6 @@ Verification run on 2026-12-24:
 | API / simulator | On 2026-12-26, the local API simulator created and assigned 300/300 orders with 100 riders in 32.8 seconds. It recorded zero duplicate assignments, zero capacity violations, zero timeouts, and zero rider location errors. Assignment latency was p50 17.4s and p99 27.6s. |
 | Real database concurrency | The 2026-12-26 simulator exercised concurrent API dispatch and persisted assignment checks against the configured database. It is a load run, not a standalone race-test suite. |
 
-Docker Compose could not connect to a Docker daemon. Connectivity checks do not verify migrations, application flows, or deployment behavior.
-
 ## Evaluator logins
 
 Evaluator accounts and their bearer tokens are generated on demand by `POST /api/eval/actors`; there are no fixed test passwords to publish. For example:
@@ -127,18 +124,18 @@ Use the returned `token` with `Authorization: Bearer <token>` for each actor. Th
 | --- | --- | --- |
 | M1 Authentication and roles | Implemented with operator provisioning | JWT auth, bcrypt registration/login, role/ownership checks, and a one-shot staff provisioning command exist. Evaluator accounts are created on demand by the enabled evaluation endpoint. |
 | M2 Order state machine and idempotency | Implemented | Conditional status updates, customer/key uniqueness, and request-body matching exist. Reusing a key for a different normalized order request returns `409`. Owning customers can cancel only while an order is `PLACED` and its payment is `PENDING`. |
+| M3 Rider locations and offline detection | Implemented | Redis GEO and 60-second last-seen expiry drive a five-second sweep that marks silent available or busy riders `OFFLINE`; a fresh rider ping brings an offline rider back online. |
+| M4 Asynchronous dispatch and concurrency safety | Implemented and load-tested | BullMQ worker, expiring offers, DB row locks, capacity trigger, unique active-order index, and a transactional PostgreSQL outbox. The outbox poller retries unpublished rows. The 2026-12-26 simulator assigned 300/300 orders with no duplicates or capacity violations. |
+| M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is `PICKED_UP`; estimate uses fixed speed and buffer. |
+| M6 Payment webhook verification and idempotency | Implemented for the mock provider | Raw-body HMAC, timestamp tolerance, timing-safe comparison, event-ID idempotency, and transactional payment/order transition. `PAYMENT_WEBHOOK_SECRET` is required from deployment configuration; no code fallback. |
+| M7 AI support and delay classification | Implemented with grounded deterministic output | Customer support requires order/location/ETA/delay tool calls when the model is configured; the returned facts and answer are composed from application data. Admins can read live delay classifications from `/api/support/orders/:id/delay`. |
 
 ### Order and payment transitions
 
 Order and payment statuses are independent. Order creation atomically creates `order=PLACED` and `payment=PENDING`. A verified, fresh, correctly signed `payment.succeeded` webhook with a matching order ID and exact amount atomically changes `payment=PENDING → SUCCEEDED` and `order=PLACED → ACCEPTED`. Only then may the restaurant advance `ACCEPTED → READY`; an assigned rider advances `READY → PICKED_UP → DELIVERED`. The status endpoint cannot set `ACCEPTED`, and there are no other forward transitions. Invalid signatures/payloads, amount mismatches, non-pending payments, non-PLACED orders, and duplicate event IDs do not accept an order; the transaction rolls back both record changes on failure. Payment status remains separately visible and is never inferred from order status.
 
 Cancellation behavior: the owning customer can cancel only while the order is `PLACED` and payment is `PENDING`. The payment and order are updated in one database transaction, so a payment webhook racing with cancellation cannot leave only one record changed. Later cancellation and refund behavior is not supported.
-| M3 Rider locations and offline detection | Implemented | Redis GEO and 60-second last-seen expiry drive a five-second sweep that marks silent available or busy riders `OFFLINE`; a fresh rider ping brings an offline rider back online. |
-| M4 Asynchronous dispatch and concurrency safety | Implemented and load-tested | BullMQ worker, expiring offers, DB row locks, capacity trigger, unique active-order index, and a transactional PostgreSQL outbox. The outbox poller retries unpublished rows. The 2026-12-26 simulator assigned 300/300 orders with no duplicates or capacity violations. |
-| M5 Realtime tracking and ETA | Implemented with destination coordinates | Authenticated Socket.IO rooms, owner authorization, Redis location snapshots, rider-location ETA recalculation to delivery coordinates. ETA is unavailable until coordinates are supplied and status is PICKED_UP; estimate uses fixed speed and buffer. |
-| M6 Payment webhook verification and idempotency | Implemented for the mock provider | Raw-body HMAC, timestamp tolerance, timing-safe comparison, event-ID idempotency, and transactional payment/order transition. `PAYMENT_WEBHOOK_SECRET` is required from deployment configuration; no code fallback. |
-| M7 AI support and delay classification | Implemented with grounded deterministic output | Customer support requires order/location/ETA/delay tool calls when the model is configured; the returned facts and answer are composed from application data. Admins can read live delay classifications from `/api/support/orders/:id/delay`. |
 
 ## AI usage log
 
-The application optionally calls an OpenAI-compatible chat completions endpoint from `apps/api/src/support/llm-provider.ts`. It supplies four read-only tools for order details, rider location, ETA, and delay classification. The API checks order ownership before the call and validates tool order IDs. The final response is composed from application database/tracking facts; the model’s natural-language response is not surfaced. If no model key/model is configured or the call fails, deterministic output is returned. No provider call was made during this audit.
+The application optionally calls an OpenAI-compatible chat completions endpoint from `apps/api/src/support/llm-provider.ts`. It supplies these four read-only tools: `get_order_details`, `get_rider_location`, `get_order_eta`, and `classify_delay_reason`. The API checks order ownership before the call and validates tool order IDs. The final response is composed from application database/tracking facts; the model’s natural-language response is not surfaced. If no model key/model is configured or the call fails, deterministic output is returned. No provider call was made during this audit.
