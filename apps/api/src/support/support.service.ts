@@ -10,6 +10,13 @@ const toolDefinitions: ToolDefinition[] = [
   { type: 'function', function: { name: 'get_order_eta', description: 'Read the current ETA calculated by application tracking services.', parameters: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'], additionalProperties: false } } },
   { type: 'function', function: { name: 'classify_delay_reason', description: 'Classify the likely operational delay category from real order and tracking facts.', parameters: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'], additionalProperties: false } } },
 ];
+type SupportSnapshot = Awaited<ReturnType<TrackingService['supportSnapshot']>>;
+type SupportFacts = {
+  status: SupportSnapshot['status'];
+  restaurant: SupportSnapshot['restaurant'];
+  riderLocation: SupportSnapshot['location'];
+  etaMinutes: SupportSnapshot['etaMinutes'];
+};
 
 @Injectable()
 export class SupportService {
@@ -23,7 +30,7 @@ export class SupportService {
     // Operations always receives a deterministic classification, even when the LLM is offline.
     let delayReason: string | null = this.classify(snapshot);
     try {
-      const messages: any[] = [
+      const messages: unknown[] = [
         { role: 'system', content: 'You are Tomato order support. Use tools for every order fact. Never guess status, restaurant, rider, location, or ETA. If a tool says unavailable, say unavailable. Classify delays with classify_delay_reason. Return a concise helpful response.' },
         { role: 'user', content: `Order ${orderId}. Customer asks: ${question}` },
       ];
@@ -59,7 +66,7 @@ export class SupportService {
     };
   }
 
-  private runTool(name: string, snapshot: any): unknown {
+  private runTool(name: string, snapshot: SupportSnapshot): unknown {
     const facts = this.facts(snapshot);
     switch (name) {
       case 'get_order_details': return { orderId: snapshot.orderId, status: facts.status, restaurant: facts.restaurant };
@@ -69,8 +76,8 @@ export class SupportService {
       default: throw new Error('Unknown support tool');
     }
   }
-  private facts(s: any) { return { status: s.status, restaurant: s.restaurant, riderLocation: s.location, etaMinutes: s.etaMinutes }; }
-  private classify(s: any): string {
+  private facts(s: SupportSnapshot): SupportFacts { return { status: s.status, restaurant: s.restaurant, riderLocation: s.location, etaMinutes: s.etaMinutes }; }
+  private classify(s: Pick<SupportSnapshot, 'status' | 'riderId' | 'location'>): string {
     if (s.status === OrderStatus.DELIVERED || s.status === OrderStatus.CANCELLED) return 'no_active_delivery_delay';
     if ([OrderStatus.PLACED, OrderStatus.ACCEPTED].includes(s.status)) return 'restaurant_preparation';
     if (s.status === OrderStatus.READY && !s.riderId) return 'rider_assignment';
@@ -78,7 +85,7 @@ export class SupportService {
     if (s.status === OrderStatus.PICKED_UP) return 'in_transit';
     return 'insufficient_information';
   }
-  private deterministicAnswer(f: any, question: string, reason: string | null) {
+  private deterministicAnswer(f: SupportFacts, question: string, reason: string | null) {
     const pieces = [`Your order status is ${f.status}.`, `Restaurant: ${f.restaurant?.name ?? 'information unavailable'}.`];
     if (f.riderLocation) pieces.push(`The rider's latest location is ${f.riderLocation.latitude}, ${f.riderLocation.longitude}.`);
     else pieces.push('Rider location is currently unavailable.');

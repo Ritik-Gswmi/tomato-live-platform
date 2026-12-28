@@ -6,6 +6,14 @@ import { RiderLocationStore } from '../riders/rider-location.store';
 
 export const orderRoom = (id: string) => `order:${id}`;
 const radians = (value: number) => value * Math.PI / 180;
+type TrackingOrder = {
+  id: string;
+  status: OrderStatus;
+  deliveryLatitude: number | null;
+  deliveryLongitude: number | null;
+  assignments: Array<{ riderId: string }>;
+  restaurant: { id: string; name: string; address: string };
+};
 export function estimateEtaMinutes(latitude: number, longitude: number, destinationLatitude: number, destinationLongitude: number): number {
   const dLat = radians(destinationLatitude - latitude), dLon = radians(destinationLongitude - longitude);
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(latitude)) * Math.cos(radians(destinationLatitude)) * Math.sin(dLon / 2) ** 2;
@@ -38,7 +46,7 @@ export class TrackingService {
     return this.snapshotForOrder(order);
   }
 
-  private async snapshotForOrder(order: any) {
+  private async snapshotForOrder(order: TrackingOrder) {
     const riderId = order.assignments[0]?.riderId ?? null;
     const location = riderId ? await this.locations.get(riderId) : null;
     const etaMinutes = location && order.status === OrderStatus.PICKED_UP && order.deliveryLatitude !== null && order.deliveryLatitude !== undefined && order.deliveryLongitude !== null && order.deliveryLongitude !== undefined

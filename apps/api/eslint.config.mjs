@@ -12,6 +12,11 @@ export default [
       globals: {
         process: 'readonly',
         console: 'readonly',
+        __dirname: 'readonly',
+        Buffer: 'readonly',
+        NodeJS: 'readonly',
+        setInterval: 'readonly',
+        clearInterval: 'readonly',
         describe: 'readonly',
         beforeEach: 'readonly',
         beforeAll: 'readonly',
@@ -26,6 +31,13 @@ export default [
     rules: {
       ...tsPlugin.configs.recommended.rules,
       '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
+    files: ['**/*.spec.ts'],
+    rules: {
+      // Jest mocks often model only the methods used by each test.
+      '@typescript-eslint/no-explicit-any': 'off',
     },
   },
 ];

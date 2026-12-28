@@ -99,7 +99,7 @@ Verification run on 2026-12-24:
 | --- | --- |
 | `npm test` | Passed: 15 suites, 44 tests. These Jest tests use mocked service dependencies. |
 | `npm run build` | Passed: API Nest build and web TypeScript/Vite production build. |
-| `npm run lint` | API lint failed with 80 ESLint errors: 78 `no-explicit-any`, one unused `_context`, and one `Buffer` `no-undef`. The root script stops at API lint; separate web lint passed. |
+| `npm run lint` | Rechecked 2026-12-28: passed for both API ESLint and web TypeScript lint. The API permits explicit `any` in Jest spec files for partial mock shapes; production source remains covered by the rule. |
 | PostgreSQL / Redis | Configured endpoints answered read-only `SELECT 1` and `PING`. |
 | Redis GEO / BullMQ | Disposable GEO search and one uniquely named BullMQ worker job passed; temporary keys and queue were removed. |
 | Migration status | Read-only Prisma status found 4 migrations, with 3 pending. No migrations were applied. |
