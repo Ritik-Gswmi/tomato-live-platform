@@ -17,6 +17,11 @@ type SupportFacts = {
   riderLocation: SupportSnapshot['location'];
   etaMinutes: SupportSnapshot['etaMinutes'];
 };
+type SupportClassificationSnapshot = {
+  status: OrderStatus;
+  riderId: string | null;
+  location: SupportSnapshot['location'];
+};
 
 @Injectable()
 export class SupportService {
@@ -77,9 +82,9 @@ export class SupportService {
     }
   }
   private facts(s: SupportSnapshot): SupportFacts { return { status: s.status, restaurant: s.restaurant, riderLocation: s.location, etaMinutes: s.etaMinutes }; }
-  private classify(s: Pick<SupportSnapshot, 'status' | 'riderId' | 'location'>): string {
+  private classify(s: SupportClassificationSnapshot): string {
     if (s.status === OrderStatus.DELIVERED || s.status === OrderStatus.CANCELLED) return 'no_active_delivery_delay';
-    if ([OrderStatus.PLACED, OrderStatus.ACCEPTED].includes(s.status)) return 'restaurant_preparation';
+    if (s.status === OrderStatus.PLACED || s.status === OrderStatus.ACCEPTED) return 'restaurant_preparation';
     if (s.status === OrderStatus.READY && !s.riderId) return 'rider_assignment';
     if (s.status === OrderStatus.PICKED_UP && !s.location) return 'rider_location_unavailable';
     if (s.status === OrderStatus.PICKED_UP) return 'in_transit';
