@@ -29,7 +29,7 @@ Nest modules separate authentication, orders, riders, dispatch, tracking, paymen
 | `rider_assignments` | Assignment history with active/released state. Partial unique index allows one active rider per order. |
 | `payments`, `payment_webhook_events` | Payment state and provider event audit. Unique idempotency/provider IDs. |
 
-Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes are defined in the Prisma schema and SQL migrations. Migrations live under `apps/api/prisma/migrations`; the checked-in sequence includes initial schema, order idempotency, dispatch guards, and assignment capacity triggers. PostgreSQL connectivity was verified on 2026-12-24. Read-only migration status found four migrations with three pending; none were applied during this check.
+Foreign keys, coordinate/capacity/amount checks, unique constraints, and indexes are defined in the Prisma schema and SQL migrations. Migrations live under `apps/api/prisma/migrations`; the six checked-in migrations cover initial schema, order idempotency, dispatch guards, assignment capacity triggers, order delivery coordinates, and the dispatch outbox. On 2026-12-29, Prisma reported the configured Neon database schema up to date, and Prisma Client generation passed with v6.19.3.
 
 ## Dispatch workflow
 
@@ -108,7 +108,7 @@ The global API prefix is `/api`; Swagger UI is `/docs`. DTO validation strips/re
 
 ### Release verification
 
-- [ ] Run test/build/lint in CI; on 2026-12-24 tests and both builds passed, web lint passed, and API lint failed with 80 errors (details in README and EVALUATION).
+- [ ] Run test/build/lint in CI; local verification as of 2026-12-28 reports 18 test suites/56 tests, a passing API build, passing API/web lint, and a passing web build from the earlier verification run (details in README).
 - [ ] Apply migrations to a disposable deployment database and test registration/login, order flow, rider offer/accept, webhook signature/replay, support ownership, and WebSocket room behavior end-to-end.
 - [ ] Test queue recovery after worker/Redis interruption; READY transitions are durably recorded in the PostgreSQL outbox and unpublished rows are retried by the poller.
 - [ ] Create usable staff accounts through a trusted provisioning path; never use the current placeholder seed credentials.

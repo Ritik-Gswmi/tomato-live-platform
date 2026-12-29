@@ -102,7 +102,7 @@ Verification run on 2026-12-24:
 | `npm run lint` | Rechecked 2026-12-28: passed for both API ESLint and web TypeScript lint. The API permits explicit `any` in Jest spec files for partial mock shapes; production source remains covered by the rule. |
 | PostgreSQL / Redis | Configured endpoints answered read-only `SELECT 1` and `PING`. |
 | Redis GEO / BullMQ | Disposable GEO search and one uniquely named BullMQ worker job passed; temporary keys and queue were removed. |
-| Migration status | Read-only Prisma status found 4 migrations, with 3 pending. No migrations were applied. |
+| Migration status | Rechecked 2026-12-29: Prisma found 6 migrations and reported the configured Neon database schema up to date. Prisma Client generation also passed with v6.19.3. |
 | API / simulator | On 2026-12-26, the local API simulator created and assigned 300/300 orders with 100 riders in 32.8 seconds. It recorded zero duplicate assignments, zero capacity violations, zero timeouts, and zero rider location errors. Assignment latency was p50 17.4s and p99 27.6s. |
 | Real database concurrency | The 2026-12-26 simulator exercised concurrent API dispatch and persisted assignment checks against the configured database. It is a load run, not a standalone race-test suite. |
 
